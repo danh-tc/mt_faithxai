@@ -1,0 +1,3 @@
+config_name,seed,dataset,split,busuclm_mode,method,num_samples,dice,iou,pg,epg,ins_del_auc,checkpoint
+config_c_0.5_0.5,42,busi,test,,ours,3,0.13318592806657156,0.07412061840295792,0.3333333333333333,0.06523504356543224,-6.762643655141194e-06,
+config_c_0.5_0.5,42,busi,test,,gradcam,3,,,0.3333333333333333,0.047123741979400315,0.0024762401978174844,

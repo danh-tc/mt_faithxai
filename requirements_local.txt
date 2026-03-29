@@ -1,0 +1,18 @@
+# requirements_local.txt — local Windows CPU dev (no CUDA needed)
+torch==2.2.1+cpu
+torchvision==0.17.1+cpu
+timm==1.0.3
+albumentations==1.4.3
+Pillow==10.2.0
+opencv-python==4.9.0.80
+grad-cam==1.5.0
+shap==0.45.0
+torchmetrics==1.3.2
+scikit-image==0.22.0
+scikit-learn==1.4.1.post1
+pyyaml==6.0.1
+tqdm==4.66.2
+numpy==1.26.4
+pandas==2.2.1
+matplotlib==3.8.3
+# wandb, huggingface_hub, gdown — không cần khi dev local

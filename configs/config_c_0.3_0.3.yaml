@@ -1,0 +1,37 @@
+model:
+  backbone: "swin_tiny_patch4_window7_224"
+  pretrained: true
+  num_classes: 3
+  use_attention_gate: true
+
+training:
+  epochs: 50
+  batch_size: 32
+  precision: "bf16"
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+  t_max: 50
+  eta_min: 1.0e-6
+  early_stopping_patience: 10
+
+loss:
+  lambda1: 0.3
+  lambda2: 0.3
+
+data:
+  image_size: 224
+  busi_root:    "/workspace/data/Dataset_BUSI_with_GT"
+  busbra_root:  "/workspace/data/BUSBRA"
+  busuclm_root: "/workspace/data/BUSUCLM"
+  num_workers: 4
+  pin_memory: true
+
+checkpoint:
+  save_dir: "/workspace/checkpoints/config_c_0.3_0.3"
+  max_keep: 3
+  backup_to_wandb: true
+
+wandb:
+  project: "mt_faithxai"
+  entity: "<username>"

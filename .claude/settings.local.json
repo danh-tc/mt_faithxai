@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \":*)",
+      "Bash(python evaluate_model.py --config configs/config_c_0.5_0.5.yaml --config_name config_c_0.5_0.5 --dataset busi --split test --device cpu --output_csv results/smoke_cls.csv --cm_png results/smoke_cm.png)",
+      "Bash(python evaluate_xai.py --config configs/config_c_0.5_0.5.yaml --config_name config_c_0.5_0.5 --dataset busi --split test --device cpu --max_samples 3 --methods \"ours,gradcam\" --insdel_steps 5 --background_size 2 --output_csv results/smoke_xai.csv)",
+      "Bash(python ablation.py --classification_csv results/smoke_cls.csv --xai_csv results/smoke_xai.csv --output_table1 results/smoke_table1.csv --output_table2 results/smoke_table2.csv)",
+      "Bash(python train.py --config configs/config_a.yaml --seed 42 --fast_dev_run)",
+      "Bash(python train.py --config configs/config_c_0.5_0.5.yaml --seed 42 --fast_dev_run)"
+    ]
+  }
+}

@@ -1,14 +1,14 @@
 # Research Plan v11.0 — MT-FaithXAI
 ## Infrastructure: Local (Windows CPU) → RunPod 1× RTX 4000 Ada (20 GB VRAM)
 
-> **Status:** ✅ v11.0 — Thêm workflow "bắt đầu ngay" cho môi trường local Windows
-> **Thay đổi chính từ v10.0:**
-> - Thêm **Section 16: BẮT ĐẦU NGAY** — workflow chi tiết theo ngày
-> - Local paths cụ thể: `C:\Users\DANH Tran Cong\Desktop\mt_faithxai\`
-> - Dataset BUSBRA đã có sẵn local, không cần download
-> - `fast_dev_run` pattern để test toàn bộ pipeline trên CPU không tốn tiền
-> - Code structure khớp với repo `mt_faithxai` đã có
-> - Mọi quyết định từ v10.0 giữ nguyên
+> **Status:** ✅ v12.0 — Tách biệt rõ workflow local (test) và RunPod (train thật)
+> **Thay đổi chính từ v11.0:**
+> - **Workflow 2 giai đoạn**: Local (CPU, test pipeline) → RunPod (GPU, train thật)
+> - **Data local**: `C:\Users\DANH Tran Cong\Desktop\workspace\data\` (ngoài repo, không download)
+> - **Data trên pod**: download từ Google Drive vào `/workspace/data/` qua `setup.sh`
+> - `DEFAULT_ROOT` trong cả 3 dataset class trỏ đúng path local mới
+> - `fast_dev_run` vẫn dùng FakeDataset (không cần data thật), nhưng verify script dùng data local thật
+> - Mọi quyết định từ v11.0 giữ nguyên
 
 ---
 
@@ -413,40 +413,36 @@ Nếu vẫn chậm: báo cáo runtime như metric phụ → "SHAP: 45s/image vs 
 
 ---
 
-## 9. CODE STRUCTURE (v10.0, RunPod Optimized)
+## 9. CODE STRUCTURE (v12.0, flat modules)
 
 ```
-mt_faithxai/
-├── requirements.txt
-├── setup.sh
-├── restart.sh
-├── .env.example
-│
+mt_faithxai/                     ← repo root, chạy python từ đây
 ├── data/
+│   ├── __init__.py
+│   ├── fake_dataset.py          ← FakeDataset cho fast_dev_run
 │   ├── busi_dataset.py
 │   ├── busbra_dataset.py
 │   └── busuclm_dataset.py       ← mode='eval_xai' → 264 lesion images
 │                                   mode='eval_all'  → 683 total images
-│
 ├── models/
+│   ├── __init__.py
 │   ├── swin_encoder.py
 │   ├── seg_decoder.py           ← Với Attention Gate
 │   └── mt_faithxai.py
-│
 ├── losses/
+│   ├── __init__.py
 │   └── conditional_loss.py
-│
 ├── xai/
+│   ├── __init__.py
 │   ├── gradcam_methods.py       ← GradCAM, GradCAM++, Attention Rollout
 │   ├── shap_gradient.py         ← GradientExplainer
-│   ├── insertion_deletion_auc.py ← [v10.0] Petsiuk et al. 2018 implement
+│   ├── insertion_deletion_auc.py ← Petsiuk et al. 2018
 │   └── metrics.py               ← Dice, IoU, PG, EPG
-│
 ├── utils/
+│   ├── __init__.py
 │   ├── checkpoint.py
 │   ├── seed.py                  ← set_seed(42/123/456)
 │   └── cloud_backup.py
-│
 ├── configs/
 │   ├── config_a.yaml
 │   ├── config_b.yaml
@@ -454,11 +450,18 @@ mt_faithxai/
 │   ├── config_c_0.5_0.5.yaml   ← Default best
 │   ├── config_c_0.7_0.3.yaml
 │   └── config_c_0.3_0.7.yaml
-│
+├── scripts/
+│   ├── setup.sh                 ← RunPod: clone + download data + install
+│   ├── restart.sh               ← RunPod: resume từ last.pth
+│   └── run_all.sh               ← RunPod: chạy toàn bộ experiments
 ├── train.py
-├── evaluate_xai.py              ← 5 methods, xuất CSV; BUS-UCLM chỉ 264 ảnh
-├── ablation.py
-└── run_all.sh
+├── evaluate_model.py            ← classification metrics: Acc, P, R, F1, AUC, Specificity, CM
+├── evaluate_xai.py              ← XAI faithfulness: 5 methods × 5 metrics; BUS-UCLM 264 ảnh
+├── ablation.py                  ← so sánh A/B/C + λ variants → Table 1 + Table 2
+├── requirements.txt             ← RunPod (CUDA)
+├── requirements_local.txt       ← local Windows (CPU-only)
+├── .env.example
+└── .gitignore
 ```
 
 ---
@@ -543,11 +546,18 @@ Abstract:
    4.1 Datasets: BUSI + BUS-BRA + BUS-UCLM (264 lesion images)
    4.2 Implementation (RTX 4000 Ada, bf16, hyperparams)
    4.3 Config A/B/C ablation ← SECTION NỔI BẬT NHẤT
-   4.4 XAI faithfulness benchmark (Table 5×5)
-   4.5 Classification + segmentation vs SOTA
-   4.6 Component ablation
-   4.7 Cross-dataset generalization XAI faithfulness
-   4.8 Qualitative examples
+   4.4 Classification performance comparison (Table A)
+       → Config A vs B vs C vs C-variants
+       → Metrics: Acc, Precision, Recall, F1-weighted, F1-macro, AUC, Specificity
+       → Confusion matrix cho config C best
+   4.5 XAI faithfulness benchmark (Table B — 5×5)
+       → 5 XAI methods × 5 metrics trên BUSI test set
+   4.6 Classification + segmentation vs SOTA (Table C)
+       → So sánh với DNBCD, CMPB 2024, MTL-OCA, HyFormer-Net
+   4.7 Component ablation (λ sensitivity)
+   4.8 Cross-dataset generalization XAI faithfulness
+       → BUSI → BUS-BRA, BUS-UCLM (264 lesion)
+   4.9 Qualitative examples
 
 5. Discussion
 6. Conclusion
@@ -564,7 +574,7 @@ git commit -m "feat: insertion-deletion AUC, busuclm lesion-only eval"
 git push origin main
 
 # RunPod:
-cd /workspace/mt_faithxai && git pull origin main
+cd /workspace/mt_faithxai && source .venv/bin/activate && git pull origin main
 python train.py --config configs/config_c_0.5_0.5.yaml --seed 42
 ```
 
@@ -608,6 +618,16 @@ python train.py --config configs/config_c_0.5_0.5.yaml --seed 42
 | 10 | **Fix BUSUCLMDataset: image+mask từ raw/, label từ separated/** | separated/ không có masks |
 | 11 | **Thêm `utils/` vào package structure + mkdir** | checkpoint.py + cloud_backup.py |
 
+## 15A. THAY ĐỔI TỪ v11.0 → v12.0
+
+| # | Thay đổi | Lý do |
+|---|---|---|
+| 1 | **Workflow 2 giai đoạn rõ ràng**: Local (test) → RunPod (train thật) | Tránh nhầm lẫn khi implement |
+| 2 | **Data local path**: `workspace\data\` (ngoài repo) thay vì `mt_faithxai\data\` | Data không nằm trong repo, không commit |
+| 3 | **DEFAULT_ROOT** cả 3 dataset class cập nhật → `workspace\data\` | Chạy verify script trực tiếp không cần override |
+| 4 | **Section 16.1** mô tả rõ 2 môi trường với box diagram | Dễ nhìn, rõ scope mỗi giai đoạn |
+| 5 | **Section 16.2** tách data root ra ngoài repo tree | Đúng thực tế, tránh vô tình commit data |
+
 ---
 
 ## 15.5. RUNPOD RESUME MECHANISM (v11.0)
@@ -630,7 +650,7 @@ WandB artifact (Lớp 3) backup khi Volume bị xóa hoặc tạo pod mới.
 ### `utils/checkpoint.py`
 
 ```python
-# core/utils/checkpoint.py
+# utils/checkpoint.py
 import os
 import torch
 
@@ -670,7 +690,7 @@ def load_checkpoint(path, model, optimizer=None, scheduler=None):
 ### `utils/cloud_backup.py`
 
 ```python
-# core/utils/cloud_backup.py
+# utils/cloud_backup.py
 import os
 
 def backup_to_wandb(local_path, artifact_name, run):
@@ -679,7 +699,7 @@ def backup_to_wandb(local_path, artifact_name, run):
     Chỉ gọi khi best.pth được update.
 
     Cách dùng:
-        from core.utils.cloud_backup import backup_to_wandb
+        from utils.cloud_backup import backup_to_wandb
         backup_to_wandb('/workspace/checkpoints/config_c/best.pth',
                         'config_c_best', wandb_run)
     """
@@ -697,7 +717,7 @@ def restore_from_wandb(artifact_name, version='latest', download_dir='/workspace
     Download checkpoint từ WandB khi Volume bị mất.
 
     Cách dùng khi tạo pod mới:
-        python -c "from core.utils.cloud_backup import restore_from_wandb; restore_from_wandb('config_c_best')"
+        python -c "from utils.cloud_backup import restore_from_wandb; restore_from_wandb('config_c_best')"
     """
     try:
         import wandb
@@ -722,7 +742,7 @@ start_epoch   = 0
 best_val_loss = float('inf')
 
 if args.resume:
-    from core.utils.checkpoint import load_checkpoint
+    from utils.checkpoint import load_checkpoint
     start_epoch, best_val_loss = load_checkpoint(
         args.resume, model, optimizer, scheduler
     )
@@ -733,7 +753,7 @@ for epoch in range(start_epoch, cfg['training']['epochs']):
     # ... train 1 epoch ...
 
     # Save last.pth mỗi epoch
-    from core.utils.checkpoint import save_checkpoint
+    from utils.checkpoint import save_checkpoint
     state = {
         'epoch': epoch,
         'model_state_dict': model.state_dict(),
@@ -750,7 +770,7 @@ for epoch in range(start_epoch, cfg['training']['epochs']):
         best_val_loss = val_loss
         save_checkpoint(state, save_dir, 'best.pth')
         if not args.fast_dev_run and wandb_run:
-            from core.utils.cloud_backup import backup_to_wandb
+            from utils.cloud_backup import backup_to_wandb
             backup_to_wandb(os.path.join(save_dir, 'best.pth'),
                             f"{cfg['wandb']['project']}-{exp_name}-best", wandb_run)
 ```
@@ -765,6 +785,7 @@ for epoch in range(start_epoch, cfg['training']['epochs']):
 set -e
 
 cd /workspace/mt_faithxai
+source .venv/bin/activate     # activate venv Python 3.12
 git pull origin main          # lấy code mới nhất
 
 # Tìm checkpoint gần nhất để resume
@@ -805,77 +826,356 @@ Volume bị mất hoàn toàn? → restore_from_wandb('config_c_best') rồi res
 
 ---
 
+## 15.6. RUN MODES — 4 chế độ chạy
+
+Cả `train.py` và `evaluate_xai.py` đều hỗ trợ độc lập để linh hoạt khi debug, re-run, hoặc chạy trên pod tiết kiệm thời gian.
+
+### Chế độ 1: Train only
+
+```bash
+# Train mới hoàn toàn
+python train.py --config configs/config_c_0.5_0.5.yaml --seed 42
+
+# Train mới với fast_dev_run (local CPU test)
+python train.py --config configs/config_c_0.5_0.5.yaml --seed 42 --fast_dev_run
+```
+
+### Chế độ 2: Resume training (tiếp tục từ checkpoint)
+
+```bash
+# Resume từ last.pth (pod bị stop)
+python train.py --config configs/config_c_0.5_0.5.yaml --seed 42 \
+                --resume /workspace/checkpoints/config_c_seed42/last.pth
+
+# restart.sh tự động làm việc này — xem Section 15.5
+```
+
+### Chế độ 3: Evaluate only (load model đã train, chạy XAI)
+
+```bash
+# Eval tất cả 3 datasets
+python evaluate_xai.py --config configs/config_c_0.5_0.5.yaml \
+                        --checkpoint /workspace/checkpoints/config_c_seed42/best.pth
+
+# Eval 1 dataset cụ thể (để debug nhanh)
+python evaluate_xai.py --config configs/config_c_0.5_0.5.yaml \
+                        --checkpoint /workspace/checkpoints/config_c_seed42/best.pth \
+                        --dataset busi        # busi | busbra | busuclm
+
+# Eval với output dir tùy chọn
+python evaluate_xai.py --config configs/config_c_0.5_0.5.yaml \
+                        --checkpoint /workspace/checkpoints/config_c_seed42/best.pth \
+                        --output /workspace/results/config_c_seed42/
+```
+
+### Chế độ 4: Train + Evaluate liên tiếp (dùng trong run_all.sh)
+
+```bash
+# Tự động: train xong → evaluate ngay với best.pth vừa tạo
+python train.py --config configs/config_c_0.5_0.5.yaml --seed 42 --eval_after
+```
+
+> `--eval_after` flag: sau khi training loop kết thúc, `train.py` tự gọi `evaluate_xai.py`
+> với `best.pth` vừa lưu. Không cần chạy 2 lệnh riêng.
+
+---
+
+### CLI args — `train.py`
+
+| Arg | Type | Default | Mô tả |
+|---|---|---|---|
+| `--config` | str | bắt buộc | Path đến config yaml |
+| `--seed` | int | `42` | Random seed |
+| `--resume` | str | `None` | Path đến checkpoint để resume |
+| `--eval_after` | flag | `False` | Chạy evaluate_xai sau khi train xong |
+| `--fast_dev_run` | flag | `False` | FakeDataset, 2 epochs, CPU test |
+
+### CLI args — `evaluate_model.py`
+
+| Arg | Type | Default | Mô tả |
+|---|---|---|---|
+| `--config` | str | bắt buộc | Path đến config yaml |
+| `--checkpoint` | str | bắt buộc | Path đến `.pth` file |
+| `--dataset` | str | `busi_test` | `busi_test` \| `busbra` \| `busuclm` |
+| `--output` | str | từ config | Dir lưu CSV metrics + PNG confusion matrix |
+| `--model_name` | str | từ config name | Label dùng trong plot title và CSV |
+
+**Output của `evaluate_model.py`:**
+- `metrics.csv` — Acc, Precision, Recall, F1 (weighted + macro), AUC (OvR), Specificity per class
+- `confusion_matrix.png` — heatmap 3×3 (Benign / Malignant / Normal), 600 dpi
+- `classification_report.txt` — sklearn report đầy đủ per class
+
+**Lưu ý implementation (PyTorch, 3-class):**
+```python
+# MTFaithXAI trả về (cls_logits, seg_mask) — chỉ lấy cls_logits
+cls_logits, _ = model(images)
+probs = torch.softmax(cls_logits, dim=1)   # [B, 3]
+y_pred = probs.argmax(dim=1)
+
+# Metrics
+accuracy  = accuracy_score(y_true, y_pred)
+precision = precision_score(y_true, y_pred, average='weighted')
+recall    = recall_score(y_true, y_pred, average='weighted')
+f1_w      = f1_score(y_true, y_pred, average='weighted')
+f1_macro  = f1_score(y_true, y_pred, average='macro')   # unbiased
+auc       = roc_auc_score(y_true, y_pred_prob, multi_class='ovr')
+
+# Specificity per class từ confusion matrix
+cm = confusion_matrix(y_true, y_pred)
+for i in range(3):
+    tn = cm.sum() - (cm[i, :].sum() + cm[:, i].sum() - cm[i, i])
+    fp = cm[:, i].sum() - cm[i, i]
+    specificity_i = tn / (tn + fp)
+
+# KHÔNG dùng MAE/RMSE — labels là nominal, không phải ordinal
+```
+
+### CLI args — `evaluate_xai.py`
+
+| Arg | Type | Default | Mô tả |
+|---|---|---|---|
+| `--config` | str | bắt buộc | Path đến config yaml |
+| `--checkpoint` | str | bắt buộc | Path đến `.pth` file |
+| `--dataset` | str | `all` | `all` \| `busi` \| `busbra` \| `busuclm` |
+| `--output` | str | từ config | Dir để lưu CSV kết quả |
+
+### CLI args — `ablation.py`
+
+| Arg | Type | Default | Mô tả |
+|---|---|---|---|
+| `--ckpt_a` | str | bắt buộc | Checkpoint config A (single-task) |
+| `--ckpt_b` | str | bắt buộc | Checkpoint config B (MT, no supervision) |
+| `--ckpt_c` | str | bắt buộc | Checkpoint config C best (MT, with supervision) |
+| `--ckpt_c_variants` | str[] | `None` | Checkpoints các λ variants để so sánh |
+| `--config` | str | bắt buộc | Config yaml (dùng cho dataset + transform) |
+| `--output` | str | `results/ablation/` | Dir lưu CSV + bảng so sánh |
+
+`ablation.py` xuất 2 bảng:
+- **Table 1** — A/B/C comparison: Acc, Dice, 5 XAI metrics (finding chính của paper)
+- **Table 2** — λ sensitivity: C_0.5_0.5 vs C_0.3_0.3 vs C_0.7_0.3 vs C_0.3_0.7
+
+---
+
+### `scripts/run_all.sh` — Chạy toàn bộ experiments
+
+```bash
+#!/bin/bash
+# run_all.sh — RunPod: train + eval + compare
+# Usage:
+#   bash scripts/run_all.sh --mode dev   (1 seed, ~1.8h, ~$1.5 — kiểm tra pipeline)
+#   bash scripts/run_all.sh --mode full  (3 seeds, ~5.5h, ~$4  — kết quả paper)
+set -e
+
+# ── Parse args ────────────────────────────────────────────────────────────────
+MODE="full"
+while [[ "$#" -gt 0 ]]; do
+    case $1 in
+        --mode) MODE="$2"; shift ;;
+        *) echo "Unknown arg: $1"; exit 1 ;;
+    esac
+    shift
+done
+
+if [ "$MODE" = "dev" ]; then
+    SEEDS=(42)
+    echo "[run_all] MODE=dev — 1 seed, ~1.8h"
+else
+    SEEDS=(42 123 456)
+    echo "[run_all] MODE=full — 3 seeds, ~5.5h"
+fi
+
+source /workspace/mt_faithxai/.venv/bin/activate
+cd /workspace/mt_faithxai
+mkdir -p /workspace/logs /workspace/results
+
+CONFIGS=(
+    "configs/config_a.yaml"
+    "configs/config_b.yaml"
+    "configs/config_c_0.5_0.5.yaml"
+    "configs/config_c_0.3_0.3.yaml"
+    "configs/config_c_0.7_0.3.yaml"
+    "configs/config_c_0.3_0.7.yaml"
+)
+
+# ── Phase 1: Train all ────────────────────────────────────────────────────────
+echo "[run_all] Phase 1: Training (mode=${MODE})..."
+for CFG in "${CONFIGS[@]}"; do
+    EXP=$(basename "$CFG" .yaml)
+    for SEED in "${SEEDS[@]}"; do
+        CKPT_DIR="/workspace/checkpoints/${EXP}_seed${SEED}"
+        LAST="${CKPT_DIR}/last.pth"
+
+        if [ -f "${CKPT_DIR}/best.pth" ]; then
+            echo "[skip] ${EXP} seed=${SEED} — best.pth exists"
+            continue
+        fi
+
+        RESUME_ARG=""
+        if [ -f "$LAST" ]; then
+            RESUME_ARG="--resume $LAST"
+            echo "[resume] ${EXP} seed=${SEED}"
+        else
+            echo "[train] ${EXP} seed=${SEED}"
+        fi
+
+        python train.py --config "$CFG" --seed "$SEED" $RESUME_ARG \
+            2>&1 | tee "/workspace/logs/train_${EXP}_seed${SEED}.log"
+    done
+done
+
+# ── Phase 2: Evaluate XAI (tất cả configs × seeds) ───────────────────────────
+echo "[run_all] Phase 2: XAI Evaluation..."
+for CFG in "${CONFIGS[@]}"; do
+    EXP=$(basename "$CFG" .yaml)
+    for SEED in "${SEEDS[@]}"; do
+        CKPT="/workspace/checkpoints/${EXP}_seed${SEED}/best.pth"
+        if [ -f "$CKPT" ]; then
+            python evaluate_xai.py \
+                --config "$CFG" \
+                --checkpoint "$CKPT" \
+                --output "/workspace/results/${EXP}_seed${SEED}/" \
+                2>&1 | tee "/workspace/logs/eval_${EXP}_seed${SEED}.log"
+        fi
+    done
+done
+
+# ── Phase 3: Model evaluation — classification metrics per config ─────────────
+echo "[run_all] Phase 3: Model Evaluation (classification metrics)..."
+for CFG in "${CONFIGS[@]}"; do
+    EXP=$(basename "$CFG" .yaml)
+    for SEED in "${SEEDS[@]}"; do
+        CKPT="/workspace/checkpoints/${EXP}_seed${SEED}/best.pth"
+        if [ -f "$CKPT" ]; then
+            python evaluate_model.py \
+                --config "$CFG" \
+                --checkpoint "$CKPT" \
+                --model_name "${EXP}_seed${SEED}" \
+                --output "/workspace/results/${EXP}_seed${SEED}/" \
+                2>&1 | tee "/workspace/logs/eval_model_${EXP}_seed${SEED}.log"
+        fi
+    done
+done
+
+# ── Phase 4: So sánh A/B/C + λ variants ──────────────────────────────────────
+echo "[run_all] Phase 4: Ablation & Comparison..."
+python ablation.py \
+    --ckpt_a  /workspace/checkpoints/config_a_seed42/best.pth \
+    --ckpt_b  /workspace/checkpoints/config_b_seed42/best.pth \
+    --ckpt_c  /workspace/checkpoints/config_c_0.5_0.5_seed42/best.pth \
+    --ckpt_c_variants \
+        /workspace/checkpoints/config_c_0.3_0.3_seed42/best.pth \
+        /workspace/checkpoints/config_c_0.7_0.3_seed42/best.pth \
+        /workspace/checkpoints/config_c_0.3_0.7_seed42/best.pth \
+    --config  configs/config_c_0.5_0.5.yaml \
+    --output  /workspace/results/ablation/ \
+    2>&1 | tee /workspace/logs/ablation.log
+
+echo "[run_all] ✅ All done (mode=${MODE})."
+git add /workspace/results/ && git commit -m "results: run_all mode=${MODE}" && git push origin main
+```
+
+> **Tính năng của `run_all.sh`:**
+> - `--mode dev` (1 seed): kiểm tra pipeline, ~1.8h, ~$1.5
+> - `--mode full` (3 seeds): kết quả paper cuối cùng, ~5.5h, ~$4
+> - **Skip** nếu `best.pth` đã có → chạy lại an toàn
+> - **Auto-resume** nếu `last.pth` tồn tại → pod bị ngắt vẫn tiếp tục
+> - Phase 2 eval **tất cả configs** (không chỉ config_c) → so sánh đầy đủ
+> - Phase 3 xuất cả Table 1 (A/B/C) lẫn Table 2 (λ sensitivity)
+
+---
+
 ## 16. BẮT ĐẦU NGAY — Workflow Chi Tiết
 
 ### 16.1 Môi trường thực tế
 
 ```
-Local machine:  Windows, CPU only (không có GPU)
-Repo root:      C:\Users\DANH Tran Cong\Desktop\mt_faithxai\
-Data có sẵn:    data\BUSBRA\                       ← ✅ 1875 images + masks + bus_data.csv
-                data\Dataset_BUSI_with_GT\         ← ✅ benign/ malignant/ normal/
-                data\BUSUCLM\                      ← ✅ bus_uclm_separated/ + BUS-UCLM.../
-RunPod:         Chỉ bật khi code đã pass fast_dev_run
+┌─ LOCAL (Windows 11, CPU only) ─────────────────────────────────────────────┐
+│  Python:     3.12  (py -3.12)                                               │
+│  Venv:       mt_faithxai\.venv\   (Windows venv, KHÔNG commit)             │
+│  Activate:   .\.venv\Scripts\activate                                       │
+│  Repo root:  C:\Users\DANH Tran Cong\Desktop\workspace\mt_faithxai\        │
+│  Data root:  C:\Users\DANH Tran Cong\Desktop\workspace\data\               │
+│              ├── BUSBRA\              ← ✅ 1875 images + masks + bus_data.csv│
+│              ├── Dataset_BUSI_with_GT\ ← ✅ benign/ malignant/ normal/      │
+│              └── BUSUCLM\             ← ✅ bus_uclm_separated/ + BUS-UCLM/  │
+│                                                                              │
+│  Mục tiêu: viết code + chạy fast_dev_run (FakeDataset, CPU, ~30s)          │
+│            + verify dataset thật với DEFAULT_ROOT trỏ vào workspace\data\  │
+│  KHÔNG bao giờ train thật ở local (không có GPU)                           │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ RUNPOD (Ubuntu, RTX 4000 Ada, 20 GB VRAM) ────────────────────────────────┐
+│  Python:     3.12  (python3.12)                                             │
+│  Venv:       /workspace/mt_faithxai/.venv/   (Ubuntu venv)                 │
+│  Activate:   source /workspace/mt_faithxai/.venv/bin/activate              │
+│  Code:       /workspace/mt_faithxai/    ← git clone từ GitHub              │
+│  Data:       /workspace/data/           ← download từ Google Drive         │
+│              ├── Dataset_BUSI_with_GT/                                      │
+│              ├── BUSBRA/                                                    │
+│              └── BUSUCLM/                                                   │
+│                                                                              │
+│  Mục tiêu: train thật (Config A/B/C × 3 seeds), XAI eval, ablation        │
+│  Chỉ bật pod khi code đã pass fast_dev_run trên local                      │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 16.2 Cấu trúc thư mục repo (tạo ngay hôm nay)
 
+> **Lưu ý:** `data/` KHÔNG nằm trong repo. Data ở local tại `C:\Users\DANH Tran Cong\Desktop\workspace\data\`
+> và trên pod tại `/workspace/data/`. Repo chỉ chứa code. Thêm `data/` vào `.gitignore`.
+
 ```
-mt_faithxai/                           ← GitHub repo root (đã có)
+# Trên local Windows — workspace layout:
+C:\Users\DANH Tran Cong\Desktop\workspace\
+├── data\                              ← DATA ROOT (ngoài repo, không commit)
+│   ├── BUSBRA\                        ← ✅ 1875 images + masks + bus_data.csv
+│   ├── Dataset_BUSI_with_GT\          ← ✅ benign/ malignant/ normal/
+│   └── BUSUCLM\                       ← ✅ bus_uclm_separated/ + BUS-UCLM raw/
 │
-├── data/
-│   ├── BUSBRA/                        ← ✅ 1875 images + masks + bus_data.csv
-│   ├── Dataset_BUSI_with_GT/          ← ✅ benign/ malignant/ normal/
-│   └── BUSUCLM/                       ← ✅ bus_uclm_separated/ + BUS-UCLM raw/
-│
-├── mt_faithxai/                       ← package chính (tạo mới)
-│   ├── __init__.py
-│   ├── data/
-│   │   ├── __init__.py
-│   │   ├── busi_dataset.py
-│   │   ├── busbra_dataset.py          ← label từ bus_data.csv cột Pathology
-│   │   ├── busuclm_dataset.py         ← images+masks từ raw/, label từ bus_uclm_separated/
-│   │   └── fake_dataset.py            ← dùng cho fast_dev_run
-│   ├── models/
-│   │   ├── __init__.py
-│   │   ├── swin_encoder.py
-│   │   ├── seg_decoder.py
-│   │   └── mt_faithxai.py
-│   ├── losses/
-│   │   ├── __init__.py
-│   │   └── conditional_loss.py
-│   ├── xai/
-│   │   ├── __init__.py
-│   │   ├── gradcam_methods.py
-│   │   ├── shap_gradient.py
-│   │   ├── insertion_deletion_auc.py
-│   │   └── metrics.py
-│   └── utils/
-│       ├── __init__.py
-│       ├── checkpoint.py              ← save/load epoch+optimizer+scheduler state
-│       ├── seed.py
-│       └── cloud_backup.py            ← WandB artifact upload/restore
-│
-├── configs/
-│   ├── config_a.yaml
-│   ├── config_b.yaml
-│   ├── config_c_0.3_0.3.yaml
-│   ├── config_c_0.5_0.5.yaml          ← default best
-│   ├── config_c_0.7_0.3.yaml
-│   └── config_c_0.3_0.7.yaml
-│
-├── scripts/                           ← RunPod scripts
-│   ├── setup.sh
-│   ├── restart.sh
-│   └── run_all.sh
-│
-├── train.py
-├── evaluate_xai.py
-├── ablation.py
-├── requirements.txt
-├── requirements_local.txt             ← subset không cần CUDA
-├── .env.example
-└── .gitignore
+└── mt_faithxai\                       ← GitHub repo root (flat structure)
+    ├── data/                          ← flat package
+    │   ├── __init__.py
+    │   ├── fake_dataset.py            ← dùng cho fast_dev_run (FakeDataset)
+    │   ├── busbra_dataset.py          ← label từ bus_data.csv cột Pathology
+    │   ├── busi_dataset.py
+    │   └── busuclm_dataset.py         ← images+masks từ raw/, label từ bus_uclm_separated/
+    ├── models/
+    │   ├── __init__.py
+    │   ├── swin_encoder.py
+    │   ├── seg_decoder.py
+    │   └── mt_faithxai.py
+    ├── losses/
+    │   ├── __init__.py
+    │   └── conditional_loss.py
+    ├── xai/
+    │   ├── __init__.py
+    │   ├── gradcam_methods.py
+    │   ├── shap_gradient.py
+    │   ├── insertion_deletion_auc.py
+    │   └── metrics.py
+    ├── utils/
+    │   ├── __init__.py
+    │   ├── checkpoint.py              ← save/load epoch+optimizer+scheduler state
+    │   ├── seed.py
+    │   └── cloud_backup.py            ← WandB artifact upload/restore
+    ├── configs/
+    │   ├── config_a.yaml
+    │   ├── config_b.yaml
+    │   ├── config_c_0.3_0.3.yaml
+    │   ├── config_c_0.5_0.5.yaml      ← default best
+    │   ├── config_c_0.7_0.3.yaml
+    │   └── config_c_0.3_0.7.yaml
+    ├── scripts/                       ← RunPod scripts
+    │   ├── setup.sh
+    │   ├── restart.sh
+    │   └── run_all.sh
+    ├── train.py
+    ├── evaluate_xai.py
+    ├── ablation.py
+    ├── requirements.txt               ← cho RunPod (CUDA)
+    ├── requirements_local.txt         ← cho local Windows (CPU-only)
+    ├── .env.example
+    └── .gitignore
 ```
 
 ### 16.3 Nguyên tắc cốt lõi: fast_dev_run
@@ -906,14 +1206,9 @@ Không bao giờ debug trực tiếp trên RunPod. Bug phát hiện trên pod �
 
 ```bash
 # Chạy từ mt_faithxai/
-mkdir -p core/data core/models core/losses core/xai core/utils
-mkdir -p configs scripts
-touch core/__init__.py
-touch core/data/__init__.py
-touch core/models/__init__.py
-touch core/losses/__init__.py
-touch core/xai/__init__.py
-touch core/utils/__init__.py
+# Cấu trúc flat — các thư mục đã tồn tại trong repo, chỉ cần đảm bảo __init__.py có mặt
+mkdir -p data models losses xai utils configs scripts
+touch data/__init__.py models/__init__.py losses/__init__.py xai/__init__.py utils/__init__.py
 ```
 
 **Bước 2 — `requirements_local.txt`** (cài trên máy Windows, không cần CUDA)
@@ -939,20 +1234,24 @@ matplotlib==3.8.3
 # wandb, huggingface_hub — bỏ qua khi dev local
 ```
 
-```bash
+```powershell
+# PowerShell — chạy từ mt_faithxai\
 py -3.12 -m venv .venv
+$env:PYTHONUTF8 = '1'
+.\.venv\Scripts\Activate.ps1
 
-# PowerShell
-$env:PYTHONUTF8='1'
-.\.venv\Scripts\python.exe -m pip install -r requirements_local.txt \
-  --index-url https://download.pytorch.org/whl/cpu \
+pip install -r requirements_local.txt `
+  --index-url https://download.pytorch.org/whl/cpu `
   --extra-index-url https://pypi.org/simple
+
+# Verify
+python -c "import torch; print('torch', torch.__version__); import timm; print('timm', timm.__version__)"
 ```
 
-**Bước 3 — `core/data/fake_dataset.py`**
+**Bước 3 — `data/fake_dataset.py`**
 
 ```python
-# core/data/fake_dataset.py
+# data/fake_dataset.py
 import torch
 from torch.utils.data import Dataset
 
@@ -974,10 +1273,10 @@ class FakeDataset(Dataset):
         return image, mask, torch.tensor(label, dtype=torch.long)
 ```
 
-**Bước 4 — `core/data/busbra_dataset.py`** (đọc data local đã có)
+**Bước 4 — `data/busbra_dataset.py`** (đọc data local đã có)
 
 ```python
-# core/data/busbra_dataset.py
+# data/busbra_dataset.py
 import os
 import torch
 import numpy as np
@@ -987,7 +1286,8 @@ import albumentations as A
 from albumentations.pytorch import ToTensorV2
 
 # ── Path mặc định trỏ đến data local Windows ──────────────────────────────
-DEFAULT_ROOT = r"C:\Users\DANH Tran Cong\Desktop\mt_faithxai\data\BUSBRA"
+DEFAULT_ROOT = r"C:\Users\DANH Tran Cong\Desktop\workspace\data\BUSBRA"
+# Local data KHÔNG nằm trong repo — nằm ở workspace\data\ cùng cấp với repo
 
 # Khi lên RunPod, override bằng config yaml:
 #   data.busbra_root: /workspace/data/BUSBRA
@@ -1069,8 +1369,8 @@ class BUSBRADataset(Dataset):
 
 ```python
 # test_day1.py — chạy từ mt_faithxai/
-from core.data.fake_dataset import FakeDataset
-from core.data.busbra_dataset import BUSBRADataset
+from data.fake_dataset import FakeDataset
+from data.busbra_dataset import BUSBRADataset
 from torch.utils.data import DataLoader
 
 # Test FakeDataset
@@ -1102,10 +1402,10 @@ python test_day1.py
 
 **Mục tiêu:** Model forward pass hoạt động, Loss không NaN với normal images.
 
-**`core/models/swin_encoder.py`**
+**`models/swin_encoder.py`**
 
 ```python
-# core/models/swin_encoder.py
+# models/swin_encoder.py
 import torch
 import torch.nn as nn
 import timm
@@ -1133,10 +1433,10 @@ class SwinEncoder(nn.Module):
         return [f.permute(0, 3, 1, 2).contiguous() for f in features]
 ```
 
-**`core/models/seg_decoder.py`**
+**`models/seg_decoder.py`**
 
 ```python
-# core/models/seg_decoder.py
+# models/seg_decoder.py
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -1210,10 +1510,10 @@ class SegDecoder(nn.Module):
         return self.head(x)   # [B, 1, 224, 224]
 ```
 
-**`core/models/mt_faithxai.py`**
+**`models/mt_faithxai.py`**
 
 ```python
-# core/models/mt_faithxai.py
+# models/mt_faithxai.py
 import torch
 import torch.nn as nn
 from .swin_encoder import SwinEncoder
@@ -1246,10 +1546,10 @@ class MTFaithXAI(nn.Module):
         return logits, seg_map
 ```
 
-**`core/losses/conditional_loss.py`**
+**`losses/conditional_loss.py`**
 
 ```python
-# core/losses/conditional_loss.py
+# losses/conditional_loss.py
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -1316,8 +1616,8 @@ class ConditionalLoss(nn.Module):
 ```python
 # test_day2.py
 import torch
-from core.models.mt_faithxai import MTFaithXAI
-from core.losses.conditional_loss import ConditionalLoss
+from models.mt_faithxai import MTFaithXAI
+from losses.conditional_loss import ConditionalLoss
 
 # Test với pretrained=False để không download weights
 model  = MTFaithXAI(num_classes=3, pretrained=False)
@@ -1353,10 +1653,10 @@ python test_day2.py
 
 **Mục tiêu:** `python train.py --fast_dev_run` chạy xong end-to-end không lỗi.
 
-**`core/xai/metrics.py`**
+**`xai/metrics.py`**
 
 ```python
-# core/xai/metrics.py
+# xai/metrics.py
 import torch
 import numpy as np
 
@@ -1386,10 +1686,10 @@ def compute_epg(heatmap, gt_mask):
     return (energy_in / energy_all).item()
 ```
 
-**`core/xai/insertion_deletion_auc.py`**
+**`xai/insertion_deletion_auc.py`**
 
 ```python
-# core/xai/insertion_deletion_auc.py
+# xai/insertion_deletion_auc.py
 import torch
 import numpy as np
 
@@ -1473,9 +1773,9 @@ def compute_insertion_deletion_auc(model, image, heatmap,
 # train.py
 import argparse, os, yaml, torch
 from torch.utils.data import DataLoader
-from core.models.mt_faithxai import MTFaithXAI
-from core.losses.conditional_loss import ConditionalLoss
-from core.data.fake_dataset import FakeDataset
+from models.mt_faithxai import MTFaithXAI
+from losses.conditional_loss import ConditionalLoss
+from data.fake_dataset import FakeDataset
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -1519,7 +1819,7 @@ def main():
         train_ds = val_ds = FakeDataset(n=10)
     else:
         # Import dataset thật (sẽ implement ngày 4)
-        from core.data.busi_dataset import BUSIDataset
+        from data.busi_dataset import BUSIDataset
         train_ds = BUSIDataset(cfg['data']['train_path'], mode='train')
         val_ds   = BUSIDataset(cfg['data']['val_path'],   mode='val')
 
@@ -1671,9 +1971,9 @@ data/BUSUCLM/
         masks/   ← 683 masks
 ```
 
-**`core/data/busi_dataset.py`:**
+**`data/busi_dataset.py`:**
 ```python
-# core/data/busi_dataset.py
+# data/busi_dataset.py
 import os, re
 import torch
 import numpy as np
@@ -1683,7 +1983,8 @@ import albumentations as A
 from albumentations.pytorch import ToTensorV2
 from sklearn.model_selection import train_test_split
 
-DEFAULT_ROOT = r"C:\Users\DANH Tran Cong\Desktop\mt_faithxai\data\Dataset_BUSI_with_GT"
+DEFAULT_ROOT = r"C:\Users\DANH Tran Cong\Desktop\workspace\data\Dataset_BUSI_with_GT"
+# Local data KHÔNG nằm trong repo — nằm ở workspace\data\ cùng cấp với repo
 # RunPod override: data.busi_root: /workspace/data/Dataset_BUSI_with_GT
 
 LABEL_MAP = {'benign': 0, 'malignant': 1, 'normal': 2}
@@ -1767,9 +2068,9 @@ class BUSIDataset(Dataset):
                 torch.tensor(s['label'], dtype=torch.long))
 ```
 
-**`core/data/busuclm_dataset.py`:**
+**`data/busuclm_dataset.py`:**
 ```python
-# core/data/busuclm_dataset.py
+# data/busuclm_dataset.py
 # Chiến lược:
 #   - Label từ: bus_uclm_separated/{benign|malign|normal}/  (có class labels)
 #   - Image + Mask từ: BUS-UCLM.../BUS-UCLM/images/ + masks/  (có masks)
@@ -1784,7 +2085,9 @@ from torch.utils.data import Dataset
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
 
-DEFAULT_ROOT = r"C:\Users\DANH Tran Cong\Desktop\mt_faithxai\data\BUSUCLM"
+DEFAULT_ROOT = r"C:\Users\DANH Tran Cong\Desktop\workspace\data\BUSUCLM"
+# Local data KHÔNG nằm trong repo — nằm ở workspace\data\ cùng cấp với repo
+# RunPod override: data.busuclm_root: /workspace/data/BUSUCLM
 RAW_SUBDIR   = os.path.join(
     "BUS-UCLM Breast ultrasound lesion segmentation dataset",
     "BUS-UCLM Breast ultrasound lesion segmentation dataset",
@@ -1863,9 +2166,9 @@ class BUSUCLMDataset(Dataset):
 Verify tất cả 3 datasets (data đã có sẵn, chạy ngay):
 ```bash
 python -c "
-from core.data.busi_dataset import BUSIDataset
-from core.data.busbra_dataset import BUSBRADataset
-from core.data.busuclm_dataset import BUSUCLMDataset
+from data.busi_dataset import BUSIDataset
+from data.busbra_dataset import BUSBRADataset
+from data.busuclm_dataset import BUSUCLMDataset
 
 busi_tr  = BUSIDataset(mode='train')
 busi_val = BUSIDataset(mode='val')
@@ -1898,7 +2201,7 @@ print(f'BUS-UCLM all:    {len(busuclm_all)} (expected 683)')
 
 ```bash
 #!/bin/bash
-# setup.sh — RunPod only. Local KHÔNG chạy file này (data đã có sẵn local).
+# setup.sh — RunPod (Ubuntu) only. Local KHÔNG chạy file này.
 set -e
 
 # 1. Clone / pull code
@@ -1908,7 +2211,14 @@ fi
 cd /workspace/mt_faithxai
 git pull origin main
 
-# 2. Install dependencies (bao gồm gdown để download Google Drive)
+# 2. Tạo venv Python 3.12 (nếu chưa có)
+if [ ! -d .venv ]; then
+    python3.12 -m venv .venv
+fi
+source .venv/bin/activate
+
+# 3. Install dependencies (bao gồm gdown để download Google Drive)
+pip install --upgrade pip --quiet
 pip install -r requirements.txt --quiet
 pip install gdown --quiet
 
@@ -1959,6 +2269,8 @@ echo "[setup] ✅ Done. Pod ready."
 ```bash
 # Trong pod terminal:
 bash /workspace/mt_faithxai/scripts/setup.sh
+source /workspace/mt_faithxai/.venv/bin/activate
+cd /workspace/mt_faithxai
 python train.py --config configs/config_c_0.5_0.5.yaml \
                 --seed 42 --epochs 1            # 1-epoch dry-run với real data
 ```
@@ -1970,7 +2282,9 @@ Nếu không lỗi → **tắt pod ngay**.
 #### NGÀY 7 — RunPod Session 2 (Bulk training, ~6h, ~$4)
 
 ```bash
-bash run_all.sh 2>&1 | tee /workspace/logs/run_all.log
+cd /workspace/mt_faithxai
+source .venv/bin/activate
+bash scripts/run_all.sh 2>&1 | tee /workspace/logs/run_all.log
 ```
 
 Để chạy tự động. Không cần ở máy tính theo dõi — WandB sẽ push metrics real-time.

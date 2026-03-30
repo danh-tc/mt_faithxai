@@ -1,6 +1,6 @@
 # MT-FaithXAI — TODO
 
-> Tracking theo plan v12.0. Check khi hoàn thành toàn bộ mục tiêu của ngày đó.
+> Tracking theo plan v13.0. Check khi hoàn thành toàn bộ mục tiêu của ngày đó.
 
 ---
 
@@ -37,20 +37,28 @@
 
 ## RUNPOD — DEV MODE (1 seed, ~1.8h, ~$1.5)
 
-- [ ] **Ngày 5–6** — RunPod Session 1: Setup & Verify (~1h, ~$0.70)
-  - `setup.sh` chạy thành công (Python 3.12 venv + install + download data)
-  - GPU/VRAM check: RTX 4000 Ada ~20 GB
-  - 1-epoch dry-run với real data không lỗi
-  - Tắt pod ngay sau khi verify ✔
+- [x] **Ngày 5–6** — RunPod Session 1: Setup & Verify (~1h, ~$0.70)
+  - `setup.sh` chạy thành công — 5/5 checks pass ✔
+  - GPU: RTX 4000 Ada, 21 GB VRAM, BF16 OK ✔
+  - Datasets: BUSI 546/78/156, BUS-BRA 1875, BUS-UCLM 683/264 ✔
+  - 1-epoch real data GPU: train_loss=1.87, val_loss=1.51 ✔
+  - `.venv` chuyển sang `/workspace/.venv` (persistent, 5.4 GB) ✔
+  - **Bug fix:** `conditional_loss.py` — BF16 autocast + BCE ✔
+  - **Bug fix:** configs `busuclm_root` → `/workspace/data` ✔
+  - Tắt pod ngay sau khi verify ✔ (cần commit code trước)
 
-- [ ] **Ngày 7** — RunPod Session 2: Dev run (`--mode dev`, ~1.8h, ~$1.5)
-  - `bash scripts/run_all.sh --mode dev` chạy xong
-  - Phase 1: 6 configs × seed=42 train thành công
-  - Phase 2: XAI eval 6 configs — có kết quả CSV
-  - Phase 3: `evaluate_model.py` 6 configs — metrics.csv + confusion_matrix.png
-  - Phase 4: `ablation.py` xuất Table 1 (A/B/C) + Table 2 (λ variants)
-  - Kiểm tra finding: B ≈ A << C (XAI faithfulness), C classification acc ≥ A ✔
-  - Kết quả CSV + PNG commit lên GitHub ✔
+- [x] **Ngày 7** — RunPod Session 2: Dev run (`--mode dev`, ~1.8h, ~$1.5)
+  - `bash scripts/run_all.sh --mode dev` chạy xong ✔
+  - Phase 1: 6 configs × seed=42 train thành công ✔
+  - Phase 2: XAI eval 6 configs — có kết quả CSV ✔
+  - Phase 3: `evaluate_model.py` 6 configs — metrics.csv + confusion_matrix.png ✔
+  - Phase 4: `ablation.py` xuất Table 1 (A/B/C) + Table 2 (λ variants) ✔
+  - Kiểm tra finding: C >> B > A (XAI faithfulness) — đúng hướng ✔
+  - **Bug fix:** `shap_gradient.py` — shap 0.45 ndarray shape (1,C,H,W,num_classes) ✔
+  - **Improvement:** `run_all.sh` — experiment naming (`--exp EXP_NAME`), results per `EXP_NAME/` ✔
+  - **Improvement:** `train.py` + `run_all.sh` — per-epoch checkpoint + auto-resume ✔
+  - **Improvement:** `train.py` — tqdm batch progress + timestamp `[HH:MM:SS]` ✔
+  - Kết quả CSV + PNG cần commit lên GitHub (pending)
 
 ---
 

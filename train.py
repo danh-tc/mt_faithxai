@@ -1,11 +1,13 @@
 import argparse
 import os
 import random
+import time
 
 import numpy as np
 import torch
 import yaml
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from data.fake_dataset import FakeDataset
 from losses.conditional_loss import ConditionalLoss
@@ -34,6 +36,10 @@ def set_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
+def _ts():
+    return time.strftime('%H:%M:%S')
+
+
 def main():
     args = parse_args()
     with open(args.config, encoding='utf-8') as f:
@@ -41,7 +47,7 @@ def main():
     if args.epochs is not None:
         cfg['training']['epochs'] = int(args.epochs)
 
-    # ── fast_dev_run: override tất cả settings ─────────────────────────────
+    # ── fast_dev_run ────────────────────────────────────────────
     if args.fast_dev_run:
         print("=" * 55)
         print("[fast_dev_run] FakeDataset | 2 epochs | CPU | no wandb")
@@ -52,7 +58,7 @@ def main():
         device = torch.device('cpu')
     else:
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    # ───────────────────────────────────────────────────────────────────────
+    # ────────────────────────────────────────────────────────────
 
     set_seed(args.seed)
 
@@ -69,6 +75,7 @@ def main():
         train_ds,
         batch_size=cfg['training']['batch_size'],
         num_workers=cfg['data'].get('num_workers', 0),
+        pin_memory=cfg['data'].get('pin_memory', False) and device.type == 'cuda',
         shuffle=True,
     )
     val_loader = DataLoader(
@@ -78,7 +85,7 @@ def main():
         shuffle=False,
     )
 
-    # Model — fast_dev_run không download pretrained weights
+    # Model
     model = MTFaithXAI(
         num_classes        = cfg['model']['num_classes'],
         pretrained         = not args.fast_dev_run,
@@ -105,17 +112,45 @@ def main():
             eta_min = cfg['training'].get('eta_min', 1e-6),
         )
 
-    if args.resume:
-        ckpt = torch.load(args.resume, map_location=device)
-        state = ckpt.get('model_state_dict', ckpt)
-        model.load_state_dict(state, strict=False)
-        print(f"Resumed checkpoint: {args.resume}")
+    # ── Resume ──────────────────────────────────────────────────
+    start_epoch = 0
+    save_dir = args.save_dir or cfg['checkpoint']['save_dir']
+    ckpt_path = os.path.join(save_dir, f"seed{args.seed}_last.pth")
+
+    resume_path = args.resume or (
+        ckpt_path if (not args.fast_dev_run and os.path.exists(ckpt_path)) else None
+    )
+    if resume_path and os.path.exists(resume_path):
+        ckpt = torch.load(resume_path, map_location=device)
+        model.load_state_dict(ckpt.get('model_state_dict', ckpt), strict=False)
+        if 'optimizer_state_dict' in ckpt:
+            optimizer.load_state_dict(ckpt['optimizer_state_dict'])
+        start_epoch = ckpt.get('epoch', 0)
+        print(f"[{_ts()}] Resumed from epoch {start_epoch}: {resume_path}")
+    # ────────────────────────────────────────────────────────────
+
+    total_epochs = cfg['training']['epochs']
+
+    # Skip nếu đã train đủ
+    if start_epoch >= total_epochs:
+        print(f"[{_ts()}] Already trained {start_epoch}/{total_epochs} epochs — skip.")
+        return
+
+    os.makedirs(save_dir, exist_ok=True)
 
     # Training loop
-    last_loss = 0.0
-    for epoch in range(cfg['training']['epochs']):
+    for epoch in range(start_epoch, total_epochs):
         model.train()
-        for batch in train_loader:
+        train_loss_sum = 0.0
+        n_batches = len(train_loader)
+
+        pbar = tqdm(
+            train_loader,
+            desc=f"[{_ts()}] Epoch {epoch+1}/{total_epochs} train",
+            leave=False,
+            ncols=90,
+        )
+        for batch in pbar:
             images, masks, labels = [b.to(device) for b in batch]
             optimizer.zero_grad()
 
@@ -129,38 +164,45 @@ def main():
 
             loss.backward()
             optimizer.step()
-            last_loss = loss.item()
+            train_loss_sum += loss.item()
+            pbar.set_postfix(loss=f"{loss.item():.4f}")
 
-        if scheduler is not None:
-            scheduler.step()
+        train_loss = train_loss_sum / n_batches
 
         val_loss = 0.0
         if not args.fast_dev_run:
             model.eval()
             with torch.no_grad():
-                for batch in val_loader:
+                for batch in tqdm(val_loader, desc=f"[{_ts()}] Epoch {epoch+1}/{total_epochs} val  ",
+                                  leave=False, ncols=90):
                     images, masks, labels = [b.to(device) for b in batch]
                     logits, seg_map = model(images)
                     val_loss += loss_fn(logits, seg_map, labels, masks).item()
             val_loss /= len(val_loader)
 
+        if scheduler is not None:
+            scheduler.step()
+
+        # Per-epoch checkpoint
+        if not args.fast_dev_run:
+            torch.save({
+                'epoch':                epoch + 1,
+                'model_state_dict':     model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+                'val_loss':             val_loss,
+                'config':               cfg,
+                'seed':                 args.seed,
+            }, ckpt_path)
+
         if args.fast_dev_run:
-            print(f"Epoch {epoch+1}/{cfg['training']['epochs']} -- train_loss: {last_loss:.4f}")
+            print(f"[{_ts()}] Epoch {epoch+1}/{total_epochs} — train_loss: {train_loss:.4f}")
         else:
-            print(f"Epoch {epoch+1}/{cfg['training']['epochs']} -- train_loss: {last_loss:.4f}  val_loss: {val_loss:.4f}")
+            print(f"[{_ts()}] Epoch {epoch+1}/{total_epochs} — train_loss: {train_loss:.4f}  val_loss: {val_loss:.4f}")
 
     if args.fast_dev_run:
         print("\nfast_dev_run PASSED -- pipeline hoat dong dung")
-        print("   Co the bat RunPod va chay training that.")
     else:
-        save_dir = args.save_dir or cfg['checkpoint']['save_dir']
-        os.makedirs(save_dir, exist_ok=True)
-        ckpt_path = os.path.join(save_dir, f"seed{args.seed}_last.pth")
-        torch.save({
-            'epoch':             cfg['training']['epochs'],
-            'model_state_dict':  model.state_dict(),
-        }, ckpt_path)
-        print(f"Checkpoint saved to {ckpt_path}")
+        print(f"[{_ts()}] Checkpoint saved: {ckpt_path}")
 
 
 if __name__ == '__main__':

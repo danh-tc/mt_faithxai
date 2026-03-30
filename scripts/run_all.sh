@@ -1,27 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# ── Args ─────────────────────────────────────────────────────────
 MODE="dev"
 if [[ "${1:-}" == "--mode" ]]; then
   MODE="${2:-dev}"
 fi
 
 if [[ "${MODE}" != "dev" && "${MODE}" != "full" ]]; then
-  echo "Usage: bash scripts/run_all.sh --mode dev|full"
+  echo "Usage: bash scripts/run_all.sh --mode dev|full [--exp EXP_NAME]"
   exit 1
 fi
 
+# Optional: --exp <name>
+EXP_NAME="${EXP_NAME:-}"
+i=1
+while [[ $i -le $# ]]; do
+  if [[ "${!i}" == "--exp" ]]; then
+    j=$((i+1)); EXP_NAME="${!j}"; break
+  fi
+  i=$((i+1))
+done
+if [[ -z "${EXP_NAME}" ]]; then
+  EXP_NAME="${MODE}_$(date +%Y%m%d_%H%M%S)"
+fi
+
+# ── Paths ─────────────────────────────────────────────────────────
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_ROOT}"
 
-PYTHON_BIN="${PYTHON_BIN:-python}"
+export HF_HUB_ENABLE_HF_TRANSFER=0
+PYTHON_BIN="${PYTHON_BIN:-/workspace/.venv/bin/python}"
 SAVE_ROOT="${SAVE_ROOT:-${PROJECT_ROOT}/checkpoints}"
-RESULTS_DIR="${RESULTS_DIR:-${PROJECT_ROOT}/results}"
+RESULTS_DIR="${PROJECT_ROOT}/results/${EXP_NAME}"
 mkdir -p "${SAVE_ROOT}" "${RESULTS_DIR}"
 
 CLS_CSV="${RESULTS_DIR}/classification_metrics.csv"
 XAI_CSV="${RESULTS_DIR}/xai_metrics.csv"
-rm -f "${CLS_CSV}" "${XAI_CSV}"
 
 CONFIGS=(
   "config_a"
@@ -31,6 +46,7 @@ CONFIGS=(
   "config_c_0.7_0.3"
   "config_c_0.3_0.7"
 )
+N_CONFIGS=${#CONFIGS[@]}
 
 if [[ "${MODE}" == "dev" ]]; then
   SEEDS=(42)
@@ -46,30 +62,62 @@ else
   BG_SIZE=8
 fi
 
+echo "════════════════════════════════════════════════════════"
+echo " MT-FaithXAI — run_all.sh"
+echo " mode     : ${MODE}"
+echo " exp_name : ${EXP_NAME}"
+echo " seeds    : ${SEEDS[*]}"
+echo " results  : ${RESULTS_DIR}"
+echo "════════════════════════════════════════════════════════"
+
+# ── Main loop ────────────────────────────────────────────────────
+cfg_idx=0
 for cfg in "${CONFIGS[@]}"; do
+  cfg_idx=$((cfg_idx+1))
   config_path="configs/${cfg}.yaml"
   save_dir="${SAVE_ROOT}/${cfg}"
   mkdir -p "${save_dir}"
 
   for seed in "${SEEDS[@]}"; do
-    echo "===================================================="
-    echo "[RUN] config=${cfg} seed=${seed} mode=${MODE}"
-    echo "===================================================="
-
-    train_cmd=(
-      "${PYTHON_BIN}" train.py
-      --config "${config_path}"
-      --seed "${seed}"
-      --save_dir "${save_dir}"
-    )
-    if [[ -n "${EPOCHS}" ]]; then
-      train_cmd+=(--epochs "${EPOCHS}")
-    fi
-    "${train_cmd[@]}"
+    echo ""
+    echo "────────────────────────────────────────────────────────"
+    echo " [${cfg_idx}/${N_CONFIGS}] config=${cfg}  seed=${seed}  mode=${MODE}"
+    echo "────────────────────────────────────────────────────────"
 
     ckpt_path="${save_dir}/seed${seed}_last.pth"
-    cm_png="${RESULTS_DIR}/confusion_matrix_${cfg}_seed${seed}.png"
 
+    # ── Resume check: skip nếu đã train đủ epochs ──────────────
+    should_train=true
+    if [[ -f "${ckpt_path}" && -n "${EPOCHS}" ]]; then
+      saved_epoch=$(
+        "${PYTHON_BIN}" -c \
+          "import torch; c=torch.load('${ckpt_path}',map_location='cpu'); print(c.get('epoch',0))" \
+          2>/dev/null || echo 0
+      )
+      if [[ "${saved_epoch}" -ge "${EPOCHS}" ]]; then
+        echo " → SKIP train: checkpoint exists (epoch ${saved_epoch}/${EPOCHS})"
+        should_train=false
+      else
+        echo " → RESUME train from epoch ${saved_epoch}/${EPOCHS}"
+      fi
+    fi
+
+    if ${should_train}; then
+      train_cmd=(
+        "${PYTHON_BIN}" train.py
+        --config "${config_path}"
+        --seed "${seed}"
+        --save_dir "${save_dir}"
+      )
+      if [[ -n "${EPOCHS}" ]]; then
+        train_cmd+=(--epochs "${EPOCHS}")
+      fi
+      "${train_cmd[@]}"
+    fi
+
+    # ── evaluate_model ──────────────────────────────────────────
+    cm_png="${RESULTS_DIR}/confusion_matrix_${cfg}_seed${seed}.png"
+    echo " → evaluate_model..."
     "${PYTHON_BIN}" evaluate_model.py \
       --config "${config_path}" \
       --checkpoint "${ckpt_path}" \
@@ -80,6 +128,8 @@ for cfg in "${CONFIGS[@]}"; do
       --output_csv "${CLS_CSV}" \
       --cm_png "${cm_png}"
 
+    # ── evaluate_xai ───────────────────────────────────────────
+    echo " → evaluate_xai (5 methods × ${MAX_SAMPLES:-all} samples)..."
     "${PYTHON_BIN}" evaluate_xai.py \
       --config "${config_path}" \
       --checkpoint "${ckpt_path}" \
@@ -92,9 +142,13 @@ for cfg in "${CONFIGS[@]}"; do
       --insdel_steps "${INSDEL_STEPS}" \
       --background_size "${BG_SIZE}" \
       --output_csv "${XAI_CSV}"
+
   done
 done
 
+# ── Ablation ─────────────────────────────────────────────────────
+echo ""
+echo " → ablation..."
 "${PYTHON_BIN}" ablation.py \
   --classification_csv "${CLS_CSV}" \
   --xai_csv "${XAI_CSV}" \
@@ -104,6 +158,8 @@ done
   --output_table1 "${RESULTS_DIR}/ablation_table1_abc.csv" \
   --output_table2 "${RESULTS_DIR}/ablation_table2_lambda.csv"
 
-echo "All done."
-echo "Classification metrics: ${CLS_CSV}"
-echo "XAI metrics: ${XAI_CSV}"
+echo ""
+echo "════════════════════════════════════════════════════════"
+echo " DONE — exp: ${EXP_NAME}"
+echo " Results: ${RESULTS_DIR}"
+echo "════════════════════════════════════════════════════════"

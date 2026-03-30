@@ -40,23 +40,33 @@ def compute_shap_gradient(model, image, background, target_class=None, device='c
     bg   = background.to(device)
     img  = image.unsqueeze(0).to(device)
 
-    explainer   = shap.GradientExplainer(wrapper, bg)
-    shap_values = explainer.shap_values(img)
-    # shap_values: list of [1, 3, H, W] per class, hoặc [num_classes, 1, 3, H, W]
-
     if target_class is None:
         with torch.no_grad():
             logits, _ = model(img)
-        target_class = logits.argmax(dim=1).item()
+        target_class = int(logits.argmax(dim=1).item())
 
-    # Lấy SHAP values cho target class
-    # shap_values là list (per class) hoặc ndarray [num_classes, 1, 3, H, W]
-    sv = shap_values[target_class]   # [1, 3, H, W]
+    explainer   = shap.GradientExplainer(wrapper, bg)
+    shap_values = explainer.shap_values(img)
 
-    sv = np.array(sv).squeeze(0)         # [3, H, W]
+    # shap 0.45: ndarray (batch, C, H, W, num_classes)
+    # shap <0.42: list of (batch, C, H, W) per class
+    sv = np.array(shap_values)
+    if sv.ndim == 5:
+        # (1, C, H, W, num_classes) → pick target class → (C, H, W)
+        sv = sv[0, :, :, :, target_class]
+    elif sv.ndim == 4:
+        # (num_classes, batch, C*H*W) or similar — fallback: mean over classes
+        sv = sv[target_class]
+        if sv.ndim == 2:                   # (batch, C*H*W)
+            H = W = int(sv.shape[-1] ** 0.5)
+            sv = sv[0].reshape(1, H, W)    # treat as 1-channel
+        else:
+            sv = sv[0]                     # (C, H, W)
+    else:
+        sv = sv.squeeze(0) if sv.shape[0] == 1 else sv[target_class]
 
-    # Aggregate over channels: absolute mean
-    heatmap = np.abs(sv).mean(axis=0)    # [H, W]
+    # Aggregate over channels: absolute mean → [H, W]
+    heatmap = np.abs(sv).mean(axis=0)
 
     # Normalize [0, 1]
     hmin, hmax = heatmap.min(), heatmap.max()

@@ -226,18 +226,18 @@ class BUSUCLMDataset(Dataset):
 ### Phase 0: Setup (Tuần 1)
 
 **Checklist (bổ sung từ v9.0):**
-- [ ] Network Volume 50 GB mount tại `/workspace`
-- [ ] `setup.sh` chạy thành công
-- [ ] GPU check: `torch.cuda.get_device_name(0)` → "NVIDIA RTX 4000 Ada Generation"
-- [ ] VRAM check: `torch.cuda.get_device_properties(0).total_memory / 1e9` → ~20 GB
-- [ ] BF16 test: `torch.zeros(1).to('cuda').to(torch.bfloat16)` không lỗi
-- [ ] BUSI: `len(train) == 546`, `len(val) == 78`, `len(test) == 156`
-- [ ] BUS-BRA: `len(dataset) == 1875`
-- [ ] BUS-UCLM: `len(all) == 683`, `len(lesion_only) == 264` ← **NEW v10.0**
+- [x] Network Volume 50 GB mount tại `/workspace`
+- [x] `setup.sh` chạy thành công
+- [x] GPU check: `torch.cuda.get_device_name(0)` → "NVIDIA RTX 4000 Ada Generation"
+- [x] VRAM check: `torch.cuda.get_device_properties(0).total_memory / 1e9` → **21 GB** (thực tế)
+- [x] BF16 test: `torch.zeros(1).to('cuda').to(torch.bfloat16)` không lỗi
+- [x] BUSI: `len(train) == 546`, `len(val) == 78`, `len(test) == 156`
+- [x] BUS-BRA: `len(dataset) == 1875`
+- [x] BUS-UCLM: `len(all) == 683`, `len(lesion_only) == 264` ← **NEW v10.0**
 - [ ] Verify `shap.GradientExplainer` hoạt động với Swin-T
 - [ ] **[NEW v10.0]** Verify `compute_insertion_deletion_auc()` trên 5 ảnh test, output hợp lý
-- [ ] Conditional Loss: 1 normal batch → loss không NaN
-- [ ] 1 forward pass: `model(rand(2,3,224,224))` → shapes đúng
+- [x] Conditional Loss: 1 normal batch → loss không NaN (**sau khi fix BF16 bug**)
+- [x] 1 forward pass: `model(rand(2,3,224,224))` → shapes đúng
 - [ ] WandB login OK
 
 ---
@@ -565,40 +565,46 @@ Abstract:
 
 ---
 
-## 13. GIT WORKFLOW (không đổi từ v9.0)
+## 13. GIT WORKFLOW (cập nhật v13.0 — 2026-03-30)
 
 ```bash
 # Local:
 git add .
-git commit -m "feat: insertion-deletion AUC, busuclm lesion-only eval"
+git commit -m "feat: ..."
 git push origin main
 
-# RunPod:
-cd /workspace/mt_faithxai && source .venv/bin/activate && git pull origin main
-python train.py --config configs/config_c_0.5_0.5.yaml --seed 42
+# RunPod — pod mới (git clone + setup):
+git clone <repo-url> /root/mt_faithxai
+cd /root/mt_faithxai && bash setup.sh
+# setup.sh sẽ: verify /workspace/.venv, skip download (data đã có), verify counts
+
+# RunPod — train:
+cd /root/mt_faithxai
+bash scripts/run_all.sh --mode dev     # dev: 6 configs × seed=42 × 2 epochs
+bash scripts/run_all.sh --mode full    # full: 6 configs × 3 seeds × full epochs
 ```
 
 ---
 
-## 14. CHECKLIST TRƯỚC KHI CHẠY PHASE ĐẦU TIÊN (v10.0)
+## 14. CHECKLIST TRƯỚC KHI CHẠY PHASE ĐẦU TIÊN (v13.0 — cập nhật 2026-03-30)
 
-- [ ] Network Volume 50 GB mount tại `/workspace`
-- [ ] `setup.sh` chạy thành công
-- [ ] `torch.cuda.get_device_name(0)` → "NVIDIA RTX 4000 Ada Generation"
-- [ ] VRAM ~20 GB
-- [ ] BF16 test OK
-- [ ] BUSI: train=546, val=78, test=156
-- [ ] BUS-BRA: 1875 ảnh
-- [ ] BUS-UCLM: **`len(lesion_only) == 264`** ← kiểm tra bắt buộc v10.0
-- [ ] **Insertion-Deletion AUC sanity check trên 5 ảnh** ← NEW v10.0
+- [x] Network Volume 50 GB mount tại `/workspace`
+- [x] `setup.sh` chạy thành công (5/5 pass)
+- [x] `torch.cuda.get_device_name(0)` → "NVIDIA RTX 4000 Ada Generation"
+- [x] VRAM **21 GB** (thực tế)
+- [x] BF16 test OK
+- [x] BUSI: train=546, val=78, test=156
+- [x] BUS-BRA: 1875 ảnh
+- [x] BUS-UCLM: **`len(lesion_only) == 264`** ✔
+- [ ] **Insertion-Deletion AUC sanity check trên 5 ảnh**
   - [ ] Deletion AUC (GradCAM) < Deletion AUC (random) → GradCAM meaningful
   - [ ] Insertion AUC (random heatmap) ≈ 0.5 ± 0.1
-- [ ] Swin-T pretrained load OK
-- [ ] Conditional Loss: 1 normal batch → không NaN
-- [ ] 1 forward pass: shapes đúng
+- [x] Swin-T pretrained load OK
+- [x] Conditional Loss: 1 normal batch → không NaN (**fix BF16 bug 2026-03-30**)
+- [x] 1 forward pass: shapes đúng
 - [ ] WandB login OK
 - [ ] Checkpoint save/load test: loss match
-- [ ] `run_all.sh` dry-run (1 epoch): không lỗi
+- [x] `run_all.sh` 1-epoch real data: train=1.87, val=1.51 ✔
 
 ---
 
@@ -617,6 +623,91 @@ python train.py --config configs/config_c_0.5_0.5.yaml --seed 42
 | 9 | **Fix BUSBRADataset: label từ CSV cột Pathology** | Filename không chứa label |
 | 10 | **Fix BUSUCLMDataset: image+mask từ raw/, label từ separated/** | separated/ không có masks |
 | 11 | **Thêm `utils/` vào package structure + mkdir** | checkpoint.py + cloud_backup.py |
+
+## 15C. THAY ĐỔI v13.0 → v13.1 (RunPod Session 2 — 2026-03-30)
+
+| # | Thay đổi | Lý do |
+|---|---|---|
+| 1 | **Bug fix `shap_gradient.py`**: xử lý shape ndarray `(1,C,H,W,num_classes)` từ shap 0.45 | shap 0.45 trả về ndarray thay vì list; code cũ raise `ValueError` |
+| 2 | **`scripts/run_all.sh`**: thêm `--exp EXP_NAME`, results vào `/workspace/results/{EXP_NAME}/` | Gom kết quả mỗi lần chạy thành 1 experiment; không bị overwrite |
+| 3 | **`train.py`**: per-epoch checkpoint lưu `epoch`, `model_state_dict`, `optimizer_state_dict`, `val_loss` | Resume chính xác từng epoch khi pod bị ngắt |
+| 4 | **`train.py`**: auto-resume nếu `seed{N}_last.pth` tồn tại (không phải `fast_dev_run`) | Pod restart → tiếp tục mà không cần `--resume` thủ công |
+| 5 | **`train.py`**: skip-if-complete — bỏ qua train nếu `epoch >= total_epochs` | `run_all.sh` gọi lại sau khi resume không cần kiểm tra ngoài |
+| 6 | **`run_all.sh`**: resume check bằng `torch.load` đọc epoch, skip/resume in rõ | Consistency giữa shell script và Python train logic |
+| 7 | **`train.py`**: tqdm progress bar trên batch loop + `pbar.set_postfix(loss=...)` | Theo dõi loss real-time; biết có stuck hay không |
+| 8 | **`train.py`**: timestamp `[HH:MM:SS]` trên mọi dòng log epoch | Ước tính tốc độ train mà không cần WandB |
+| 9 | **`run_all.sh`**: `[X/N configs]` header + `→ evaluate_model...` / `→ evaluate_xai...` markers | Biết đang ở bước nào trong pipeline |
+| 10 | **Dev run completed**: finding C >> B > A (XAI faithfulness) — đúng hướng | Kết quả dev confirm hypothesis; sẵn sàng full run |
+
+### Kết quả dev run (seed=42, 2 epochs)
+- Config A (single-task): baseline XAI
+- Config B (MT, λ=0): không cải thiện so với A
+- Config C variants (λ>0): XAI faithfulness tốt hơn rõ rệt (C >> B > A)
+- Classification accuracy: C ≥ A — multi-task không làm giảm classification
+
+### Trạng thái file sau Session 2
+```
+losses/conditional_loss.py   ← BF16+BCE fix (Session 1)
+xai/shap_gradient.py         ← shap 0.45 shape fix (Session 2)
+train.py                     ← per-epoch ckpt + auto-resume + tqdm + timestamp
+scripts/run_all.sh           ← EXP_NAME + resume check + progress markers
+configs/*.yaml               ← busuclm_root đúng (Session 1)
+setup.sh                     ← 5-step verify + Drive IDs (Session 1)
+```
+
+---
+
+## 15B. THAY ĐỔI v12.0 → v13.0 (RunPod Session 1 — 2026-03-30)
+
+| # | Thay đổi | Lý do |
+|---|---|---|
+| 1 | **`setup.sh` hoàn chỉnh** với Drive IDs, 5-step verify | File trống trước khi lên pod |
+| 2 | **Bug fix `conditional_loss.py`**: `F.binary_cross_entropy` trong `torch.amp.autocast(enabled=False)` | BF16 autocast không cho phép BCE trực tiếp |
+| 3 | **Fix `configs/*.yaml`**: `busuclm_root: /workspace/data` (thay `/workspace/data/BUSUCLM`) | BUS-UCLM zip extract thẳng vào `/workspace/data/`, không qua subfolder |
+| 4 | **`scripts/run_all.sh`**: `PYTHON_BIN` default → `/workspace/.venv/bin/python` | venv ở `/workspace`, không phải `/root` |
+| 5 | **`.venv` chuyển sang `/workspace/.venv`** (5.4 GB, persistent) | Tránh reinstall khi tạo pod mới |
+| 6 | **Storage map rõ ràng**: `/workspace` = persistent, `/root` = ephemeral | Biết cái gì mất/còn khi restart |
+| 7 | **`HF_HUB_ENABLE_HF_TRANSFER=0`** trong setup.sh và run_all.sh | Tránh lỗi download pretrained Swin-T |
+
+### Storage map (thực tế, cập nhật 2026-03-30)
+
+```
+/workspace/                  ← Network Volume (PERSISTENT — sống qua pod stop/restart)
+  .venv/                     ← Python venv 5.4 GB (torch, timm, shap, ...)
+  data/
+    Dataset_BUSI_with_GT/    ← BUSI (204 MB)
+    BUSBRA/                  ← BUS-BRA (134 MB)
+    BUSUCLM/                 ← BUS-UCLM (673 MB)
+  mt_faithxai/               ← REPO (persistent, git clone 1 lần duy nhất)
+    checkpoints/             ← Model weights, gitignored (/checkpoints/**)
+      config_a/seed42_last.pth
+      config_b/seed42_last.pth
+      config_c_*/seed42_last.pth
+    results/                 ← CSV + PNG, gitignored (/results/**)
+      dev_20260330/          ← Dev run results (seed=42, 2 epochs)
+    ... (source code)
+
+/root/                       ← Overlay (EPHEMERAL — mất khi pod stop, bỏ qua)
+```
+
+> **Canonical working directory:** `/workspace/mt_faithxai/`
+> `SAVE_ROOT` và `RESULTS_DIR` trong `run_all.sh` dùng `${PROJECT_ROOT}/...`
+> → tự động đúng bất kể repo clone ở đâu.
+
+### Restart checklist (pod mới — nếu repo bị mất)
+```bash
+# Chỉ cần nếu /workspace/mt_faithxai/ không tồn tại:
+git clone <repo-url> /workspace/mt_faithxai
+cd /workspace/mt_faithxai && bash setup.sh   # ~30 giây, skip download data
+```
+
+### Workflow bình thường (pod restart, repo còn nguyên)
+```bash
+cd /workspace/mt_faithxai
+bash scripts/run_all.sh --mode full   # tiếp tục từ checkpoint tự động
+```
+
+---
 
 ## 15A. THAY ĐỔI TỪ v11.0 → v12.0
 

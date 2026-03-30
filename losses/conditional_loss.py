@@ -34,7 +34,7 @@ class ConditionalLoss(nn.Module):
         """
         L_cls = self.cls_criterion(logits, labels)
 
-        seg_map = seg_map.squeeze(1)    # [B, H, W]
+        seg_map = seg_map.squeeze(1).float()  # [B, H, W] — cast to fp32 (safe with BF16 autocast)
         masks   = masks.float()
 
         is_normal = (labels == 2)       # bool mask [B]
@@ -42,19 +42,21 @@ class ConditionalLoss(nn.Module):
         L_seg = torch.zeros(len(labels), device=logits.device)
 
         # benign / malignant: Dice + BCE
-        if (~is_normal).any():
-            idx = ~is_normal
-            d = dice_loss(seg_map[idx].unsqueeze(1), masks[idx].unsqueeze(1))
-            b = F.binary_cross_entropy(seg_map[idx], masks[idx],
-                                       reduction='none').mean(dim=(-2, -1))
-            L_seg[idx] = self.lambda1 * d + self.lambda2 * b
+        # F.binary_cross_entropy requires fp32 and must run outside autocast
+        with torch.amp.autocast('cuda', enabled=False):
+            if (~is_normal).any():
+                idx = ~is_normal
+                d = dice_loss(seg_map[idx].unsqueeze(1), masks[idx].unsqueeze(1))
+                b = F.binary_cross_entropy(seg_map[idx], masks[idx],
+                                           reduction='none').mean(dim=(-2, -1))
+                L_seg[idx] = self.lambda1 * d + self.lambda2 * b
 
-        # normal: BCE với zero mask
-        if is_normal.any():
-            idx  = is_normal
-            zero = torch.zeros_like(masks[idx])
-            b    = F.binary_cross_entropy(seg_map[idx], zero,
-                                          reduction='none').mean(dim=(-2, -1))
-            L_seg[idx] = self.lambda2 * b
+            # normal: BCE với zero mask
+            if is_normal.any():
+                idx  = is_normal
+                zero = torch.zeros_like(masks[idx])
+                b    = F.binary_cross_entropy(seg_map[idx], zero,
+                                              reduction='none').mean(dim=(-2, -1))
+                L_seg[idx] = self.lambda2 * b
 
         return L_cls + L_seg.mean()

@@ -17,13 +17,18 @@ echo " Project: ${PROJECT_ROOT}"
 echo " Data:    ${DATA_DIR}"
 echo "============================================================"
 
-# ── 1. Verify venv ────────────────────────────────────────────
+# ── 1. Verify / create venv ───────────────────────────────────
 echo ""
-echo "[1/5] Verifying virtual environment..."
+echo "[1/5] Setting up virtual environment..."
 if [[ ! -f "${PYTHON}" ]]; then
-    echo "ERROR: venv not found at ${VENV}"
-    echo "       Run: python -m venv ${VENV} && ${VENV}/bin/pip install -r requirements.txt"
-    exit 1
+    echo "     venv not found — creating with Python 3.12..."
+    python3.12 -m venv "${VENV}" --system-site-packages
+    echo "     Installing PyTorch 2.11.0 + CUDA 12.8..."
+    "${VENV}/bin/pip" install torch==2.11.0+cu128 torchvision==0.26.0+cu128 \
+        --index-url https://download.pytorch.org/whl/cu128 -q
+    echo "     Installing project requirements..."
+    "${VENV}/bin/pip" install -r "${PROJECT_ROOT}/requirements.txt" -q
+    echo "     Dependencies installed."
 fi
 echo "     Python: $(${PYTHON} --version)"
 echo "     OK"
@@ -101,6 +106,7 @@ download_and_extract() {
     local zip_name="$2"
     local target_dir="$3"
     local zip_path="${DATA_DIR}/${zip_name}"
+    local tmp_dir="${DATA_DIR}/.tmp_extract_$$"
 
     if [[ "${file_id}" == REPLACE_* ]]; then
         echo "     SKIP: ${zip_name} — file ID not set (edit setup.sh)"
@@ -115,9 +121,19 @@ download_and_extract() {
     echo "     Downloading ${zip_name}..."
     "${GDOWN}" --id "${file_id}" -O "${zip_path}"
     echo "     Extracting ${zip_name}..."
-    mkdir -p "${target_dir}"
-    unzip -q "${zip_path}" -d "${target_dir}"
+    mkdir -p "${tmp_dir}"
+    unzip -q "${zip_path}" -d "${tmp_dir}"
     rm -f "${zip_path}"
+
+    # Flatten: if zip extracted to a single subfolder, use that as the result
+    local entries=( "${tmp_dir}"/* )
+    if [[ ${#entries[@]} -eq 1 && -d "${entries[0]}" ]]; then
+        mv "${entries[0]}" "${target_dir}"
+    else
+        mkdir -p "${target_dir}"
+        mv "${tmp_dir}"/* "${target_dir}/"
+    fi
+    rm -rf "${tmp_dir}"
     echo "     Done: ${target_dir}"
 }
 

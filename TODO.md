@@ -65,11 +65,15 @@
 ## RUNPOD — FULL MODE (3 seeds, ~5.5h, ~$4)
 
 - [ ] **Ngày 8** — RunPod Session 3: Full run (`--mode full`, ~5.5h, ~$4)
-  - `bash scripts/run_all.sh --mode full` chạy xong (skip seed=42 đã có)
-  - Phase 1: 6 configs × seeds 123+456 train thành công
-  - Phase 2: XAI eval toàn bộ — mean ± std trên 3 seeds
-  - Phase 3: `evaluate_model.py` toàn bộ — metrics per seed
-  - Phase 4: Ablation với mean ± std trên 3 seeds
+  - **Bước 1** — Train + classification only (~3.5h):
+    - `bash scripts/run_all.sh --mode full --phase train_eval --exp full_YYYYMMDD`
+    - 6 configs × seeds 123+456 train thành công (seed=42 skip tự động)
+    - Kiểm tra `classification_metrics.csv`: Config C ≥ 88% Acc
+    - Nếu accuracy không đạt → debug trước, không chạy tiếp
+  - **Bước 2** — XAI eval (chỉ khi accuracy OK, ~2h):
+    - `bash scripts/run_all.sh --mode full --phase xai --exp full_YYYYMMDD` (cùng `--exp`)
+    - XAI eval toàn bộ — mean ± std trên 3 seeds
+    - Ablation Table 1 (A/B/C) + Table 2 (λ variants) với mean ± std
   - Pull results về local ✔
 
 ---

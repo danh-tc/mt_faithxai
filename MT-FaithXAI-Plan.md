@@ -574,15 +574,30 @@ git commit -m "feat: ..."
 git push origin main
 
 # RunPod — pod mới (git clone + setup):
-git clone <repo-url> /root/mt_faithxai
-cd /root/mt_faithxai && bash setup.sh
+git clone <repo-url> /workspace/mt_faithxai
+cd /workspace/mt_faithxai && bash setup.sh
 # setup.sh sẽ: verify /workspace/.venv, skip download (data đã có), verify counts
 
-# RunPod — train:
-cd /root/mt_faithxai
-bash scripts/run_all.sh --mode dev     # dev: 6 configs × seed=42 × 2 epochs
-bash scripts/run_all.sh --mode full    # full: 6 configs × 3 seeds × full epochs
+# RunPod — dev run (verify pipeline):
+bash scripts/run_all.sh --mode dev     # 6 configs × seed=42 × 2 epochs, all phases
+
+# RunPod — full run (2 bước):
+# Bước 1: Train tất cả + chỉ classification eval (~3.5h)
+bash scripts/run_all.sh --mode full --phase train_eval --exp full_$(date +%Y%m%d)
+
+# → Kiểm tra accuracy trước khi tiếp tục:
+cat results/full_*/classification_metrics.csv   # Config C phải ≥ 88% Acc
+
+# Bước 2: XAI eval + ablation (~2h) — chỉ chạy khi accuracy OK
+bash scripts/run_all.sh --mode full --phase xai --exp full_<YYYYMMDD>  # cùng --exp ở Bước 1
 ```
+
+**`--phase` options:**
+| Flag | Train | evaluate_model | evaluate_xai | ablation |
+|---|---|---|---|---|
+| `train_eval` | ✅ | ✅ | ❌ | ❌ |
+| `xai` | ❌ | ❌ | ✅ | ✅ |
+| `all` (default) | ✅ | ✅ | ✅ | ✅ |
 
 ---
 

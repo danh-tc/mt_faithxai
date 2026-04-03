@@ -3,24 +3,27 @@ set -euo pipefail
 
 # ── Args ─────────────────────────────────────────────────────────
 MODE="dev"
-if [[ "${1:-}" == "--mode" ]]; then
-  MODE="${2:-dev}"
-fi
-
-if [[ "${MODE}" != "dev" && "${MODE}" != "full" ]]; then
-  echo "Usage: bash scripts/run_all.sh --mode dev|full [--exp EXP_NAME]"
-  exit 1
-fi
-
-# Optional: --exp <name>
+PHASE="all"   # all | train_eval | xai
 EXP_NAME="${EXP_NAME:-}"
+
 i=1
 while [[ $i -le $# ]]; do
-  if [[ "${!i}" == "--exp" ]]; then
-    j=$((i+1)); EXP_NAME="${!j}"; break
-  fi
-  i=$((i+1))
+  case "${!i}" in
+    --mode)   j=$((i+1)); MODE="${!j}";  i=$((i+2)) ;;
+    --phase)  j=$((i+1)); PHASE="${!j}"; i=$((i+2)) ;;
+    --exp)    j=$((i+1)); EXP_NAME="${!j}"; i=$((i+2)) ;;
+    *)        i=$((i+1)) ;;
+  esac
 done
+
+if [[ "${MODE}" != "dev" && "${MODE}" != "full" ]]; then
+  echo "Usage: bash scripts/run_all.sh --mode dev|full [--phase all|train_eval|xai] [--exp EXP_NAME]"
+  exit 1
+fi
+if [[ "${PHASE}" != "all" && "${PHASE}" != "train_eval" && "${PHASE}" != "xai" ]]; then
+  echo "  --phase must be: all | train_eval | xai"
+  exit 1
+fi
 if [[ -z "${EXP_NAME}" ]]; then
   EXP_NAME="${MODE}_$(date +%Y%m%d_%H%M%S)"
 fi
@@ -65,6 +68,7 @@ fi
 echo "════════════════════════════════════════════════════════"
 echo " MT-FaithXAI — run_all.sh"
 echo " mode     : ${MODE}"
+echo " phase    : ${PHASE}"
 echo " exp_name : ${EXP_NAME}"
 echo " seeds    : ${SEEDS[*]}"
 echo " results  : ${RESULTS_DIR}"
@@ -102,51 +106,67 @@ for cfg in "${CONFIGS[@]}"; do
       fi
     fi
 
-    if ${should_train}; then
-      train_cmd=(
-        "${PYTHON_BIN}" train.py
-        --config "${config_path}"
-        --seed "${seed}"
-        --save_dir "${save_dir}"
-      )
-      if [[ -n "${EPOCHS}" ]]; then
-        train_cmd+=(--epochs "${EPOCHS}")
+    # ── Train ──────────────────────────────────────────────────
+    if [[ "${PHASE}" != "xai" ]]; then
+      if ${should_train}; then
+        train_cmd=(
+          "${PYTHON_BIN}" train.py
+          --config "${config_path}"
+          --seed "${seed}"
+          --save_dir "${save_dir}"
+        )
+        if [[ -n "${EPOCHS}" ]]; then
+          train_cmd+=(--epochs "${EPOCHS}")
+        fi
+        "${train_cmd[@]}"
       fi
-      "${train_cmd[@]}"
+
+      # ── evaluate_model ────────────────────────────────────────
+      cm_png="${RESULTS_DIR}/confusion_matrix_${cfg}_seed${seed}.png"
+      echo " → evaluate_model..."
+      "${PYTHON_BIN}" evaluate_model.py \
+        --config "${config_path}" \
+        --checkpoint "${ckpt_path}" \
+        --config_name "${cfg}" \
+        --seed "${seed}" \
+        --dataset busi \
+        --split test \
+        --output_csv "${CLS_CSV}" \
+        --cm_png "${cm_png}"
     fi
 
-    # ── evaluate_model ──────────────────────────────────────────
-    cm_png="${RESULTS_DIR}/confusion_matrix_${cfg}_seed${seed}.png"
-    echo " → evaluate_model..."
-    "${PYTHON_BIN}" evaluate_model.py \
-      --config "${config_path}" \
-      --checkpoint "${ckpt_path}" \
-      --config_name "${cfg}" \
-      --seed "${seed}" \
-      --dataset busi \
-      --split test \
-      --output_csv "${CLS_CSV}" \
-      --cm_png "${cm_png}"
-
-    # ── evaluate_xai ───────────────────────────────────────────
-    echo " → evaluate_xai (5 methods × ${MAX_SAMPLES:-all} samples)..."
-    "${PYTHON_BIN}" evaluate_xai.py \
-      --config "${config_path}" \
-      --checkpoint "${ckpt_path}" \
-      --config_name "${cfg}" \
-      --seed "${seed}" \
-      --dataset busi \
-      --split test \
-      --methods "ours,gradcam,gradcam++,shap,attn_rollout" \
-      --max_samples "${MAX_SAMPLES}" \
-      --insdel_steps "${INSDEL_STEPS}" \
-      --background_size "${BG_SIZE}" \
-      --output_csv "${XAI_CSV}"
+    # ── evaluate_xai ─────────────────────────────────────────
+    if [[ "${PHASE}" != "train_eval" ]]; then
+      echo " → evaluate_xai (5 methods × ${MAX_SAMPLES:-all} samples)..."
+      "${PYTHON_BIN}" evaluate_xai.py \
+        --config "${config_path}" \
+        --checkpoint "${ckpt_path}" \
+        --config_name "${cfg}" \
+        --seed "${seed}" \
+        --dataset busi \
+        --split test \
+        --methods "ours,gradcam,gradcam++,shap,attn_rollout" \
+        --max_samples "${MAX_SAMPLES}" \
+        --insdel_steps "${INSDEL_STEPS}" \
+        --background_size "${BG_SIZE}" \
+        --output_csv "${XAI_CSV}"
+    fi
 
   done
 done
 
-# ── Ablation ─────────────────────────────────────────────────────
+# ── Ablation (chỉ chạy khi có đủ cả 2 CSV) ───────────────────────
+if [[ "${PHASE}" == "train_eval" ]]; then
+  echo ""
+  echo " → Skipping ablation (phase=train_eval: xai_metrics.csv not yet available)"
+  echo " → Re-run with --phase xai or --phase all to generate ablation tables"
+  echo "════════════════════════════════════════════════════════"
+  echo " DONE — exp: ${EXP_NAME}"
+  echo " Results: ${RESULTS_DIR}"
+  echo "════════════════════════════════════════════════════════"
+  exit 0
+fi
+
 echo ""
 echo " → ablation..."
 "${PYTHON_BIN}" ablation.py \

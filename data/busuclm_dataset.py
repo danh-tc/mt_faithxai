@@ -18,14 +18,15 @@ SEPARATED_SUBDIR = "bus_uclm_separated"
 
 LABEL_MAP = {"benign": 0, "malign": 1, "normal": 2}
 
-EVAL_TRANSFORM = A.Compose(
-    [
-        A.Resize(224, 224),
-        A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        ToTensorV2(),
-    ],
-    additional_targets={"mask": "mask"},
-)
+def _make_eval_transform(image_size: int = 224) -> A.Compose:
+    return A.Compose(
+        [
+            A.Resize(image_size, image_size),
+            A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ToTensorV2(),
+        ],
+        additional_targets={"mask": "mask"},
+    )
 
 
 class BUSUCLMDataset(Dataset):
@@ -39,13 +40,14 @@ class BUSUCLMDataset(Dataset):
         self,
         root: str = DEFAULT_ROOT,
         mode: str = "eval_xai",
+        image_size: int = 224,
         transform: Optional[A.Compose] = None,
     ):
         if mode not in {"eval_xai", "eval_all"}:
             raise ValueError(f"Unsupported mode={mode}. Use eval_xai|eval_all.")
         self.root = self._resolve_root(root)
         self.mode = mode
-        self.transform = transform or EVAL_TRANSFORM
+        self.transform = transform or _make_eval_transform(image_size)
         self.samples = self._load_samples()
 
     @staticmethod
@@ -82,14 +84,28 @@ class BUSUCLMDataset(Dataset):
                 continue
 
             image_path = os.path.join(raw_image_dir, fname)
-            mask_path = os.path.join(raw_mask_dir, fname)
             if not os.path.exists(image_path):
                 continue
+
+            # Normal images không có lesion mask — tránh filename collision
+            # với mask directory (mask file cùng tên có thể thuộc ảnh khác).
+            # Với lesion images, kiểm tra thêm size match để phát hiện collision.
+            if label == LABEL_MAP["normal"]:
+                mask_path = None
+            else:
+                candidate = os.path.join(raw_mask_dir, fname)
+                if os.path.exists(candidate):
+                    from PIL import Image as _Image
+                    img_size = _Image.open(image_path).size
+                    msk_size = _Image.open(candidate).size
+                    mask_path = candidate if img_size == msk_size else None
+                else:
+                    mask_path = None
 
             samples.append(
                 {
                     "image": image_path,
-                    "mask": mask_path if os.path.exists(mask_path) else None,
+                    "mask": mask_path,
                     "label": label,
                     "fname": fname,
                 }

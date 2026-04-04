@@ -2,6 +2,8 @@ import argparse
 import os
 from typing import Dict, List, Tuple
 
+import matplotlib
+matplotlib.use('Agg')  # headless server — no display needed
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -33,8 +35,8 @@ def parse_args():
         "--busuclm_mode", type=str, default="eval_all", choices=["eval_all", "eval_xai"]
     )
     parser.add_argument("--batch_size", type=int, default=32)
-    parser.add_argument("--num_workers", type=int, default=0)
-    parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument("--num_workers", type=int, default=4)
+    parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--config_name", type=str, default="unknown")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -66,10 +68,12 @@ def build_dataset(cfg: Dict, args) -> Tuple[torch.utils.data.Dataset, List[str]]
         )
         names = ["benign", "malignant", "normal"]
     elif args.dataset == "busbra":
-        ds = BUSBRADataset(root=cfg["data"]["busbra_root"])
+        ds = BUSBRADataset(root=cfg["data"]["busbra_root"],
+                           image_size=cfg["data"].get("image_size", 224))
         names = ["benign", "malignant"]
     else:
-        ds = BUSUCLMDataset(root=cfg["data"]["busuclm_root"], mode=args.busuclm_mode)
+        ds = BUSUCLMDataset(root=cfg["data"]["busuclm_root"], mode=args.busuclm_mode,
+                            image_size=cfg["data"].get("image_size", 224))
         names = ["benign", "malign", "normal"]
     return ds, names
 
@@ -89,12 +93,18 @@ def load_model(cfg: Dict, checkpoint: str, device: torch.device) -> MTFaithXAI:
     return model
 
 
-def collect_predictions(model, loader, device: torch.device):
+def collect_predictions(model, loader, device: torch.device, num_pred_classes: int = 3):
+    """
+    num_pred_classes: số classes dùng khi predict.
+    BUS-BRA = 2 (mask normal head — Plan decision #3 Option A).
+    BUSI / BUS-UCLM = 3.
+    """
     y_true, y_pred, y_prob = [], [], []
     with torch.no_grad():
         for images, _, labels in loader:
             images = images.to(device)
             logits, _ = model(images)
+            logits = logits[:, :num_pred_classes]   # mask normal head for BUS-BRA
             probs = torch.softmax(logits, dim=1)
             preds = probs.argmax(dim=1)
 
@@ -162,6 +172,7 @@ def main():
     cfg = load_cfg(args.config)
     device = resolve_device(args.device)
 
+    print(f"Loading dataset ({args.dataset}/{args.split})...")
     dataset, class_names = build_dataset(cfg, args)
     loader = DataLoader(
         dataset,
@@ -169,9 +180,14 @@ def main():
         num_workers=args.num_workers,
         shuffle=False,
     )
+    print(f"Dataset: {len(dataset)} samples")
 
+    print(f"Loading checkpoint: {args.checkpoint}")
     model = load_model(cfg, args.checkpoint, device)
-    y_true, y_pred, y_prob = collect_predictions(model, loader, device)
+    print("Running inference...")
+    # BUS-BRA: 2 classes (benign/malignant) → mask normal head (Plan decision #3 Option A)
+    num_pred_classes = 2 if args.dataset == "busbra" else 3
+    y_true, y_pred, y_prob = collect_predictions(model, loader, device, num_pred_classes)
 
     precision_macro, recall_macro, f1_macro, _ = precision_recall_fscore_support(
         y_true, y_pred, average="macro", zero_division=0

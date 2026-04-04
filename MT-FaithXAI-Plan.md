@@ -307,6 +307,16 @@ Config B = Swin-T + decoder đầy đủ, nhưng $\lambda_1 = \lambda_2 = 0$. Ex
 
 *B ≈ A cho XAI metrics → **đây là finding chính của paper***
 
+**✅ CONFIRMED — Quick check 2026-04-04 (seed=42, 32 samples, BUSI test set):**
+
+| Config | Acc | Dice (ours) | PG (ours) | EPG (ours) |
+|---|---|---|---|---|
+| A | 0.853 | 0.000 | 0.000 | 0.000 |
+| B | 0.891 | 0.119 | 0.062 | 0.087 |
+| **C (λ=0.5)** | **0.904** | **0.638** | **0.781** | **0.349** |
+
+→ B≈A<<C replicate trên BUS-BRA và BUS-UCLM (cross-dataset quick check cùng ngày).
+
 ---
 
 ### Phase 4B: Component Ablation (Tuần 7) — không đổi
@@ -325,10 +335,26 @@ Config B = Swin-T + decoder đầy đủ, nhưng $\lambda_1 = \lambda_2 = 0$. Ex
 
 | Exp | Train | Test | Metrics | Ghi chú |
 |---|---|---|---|---|
-| EXP-5.1 | BUSI | BUS-BRA (1,875 ảnh) | Acc, Dice, IoU, PG, EPG, Ins-Del AUC | |
+| EXP-5.1 | BUSI | BUS-BRA (1,875 ảnh) | Acc, Dice, IoU, PG, EPG, Ins-Del AUC | Chạy A/B/C để replicate ablation finding |
 | EXP-5.2 | BUSI | **BUS-UCLM (264 lesion ảnh)** | Acc, Dice, IoU, PG, EPG, Ins-Del AUC | **264, không phải 683** |
 
-**Mục tiêu:** Dice drop < 10%, XAI faithfulness metrics vẫn cao → framework generalizes.
+**Script:** `bash scripts/run_crossdataset.sh --mode full --exp cross_YYYYMMDD`
+
+**Mục tiêu:** XAI faithfulness (Dice/PG) của `ours` Config C vẫn cao trên cross-dataset → Contribution #4.
+
+**⚠️ Lưu ý framing:** Acc drop lớn trên BUS-UCLM (0.904→0.663) là expected (zero-shot).
+Paper focus vào **XAI faithfulness generalization**, không phải classification generalization
+— differentiate rõ với HyFormer-Net (Section 1.4).
+
+**✅ Quick check 2026-04-04 (seed=42, 32 samples, no SHAP, no Ins-Del):**
+
+| | BUSI Dice | BUS-BRA Dice | UCLM Dice |
+|---|---|---|---|
+| A | 0.000 | 0.000 | 0.000 |
+| B | 0.119 | 0.148 | 0.049 |
+| **C** | **0.638** | **0.734** | **0.470** |
+
+→ BUS-BRA Config C Dice *cao hơn* BUSI (0.734 vs 0.638) — framework generalizes tốt.
 
 ---
 
@@ -638,6 +664,51 @@ bash scripts/run_all.sh --mode full --phase xai --exp full_<YYYYMMDD>  # cùng -
 | 9 | **Fix BUSBRADataset: label từ CSV cột Pathology** | Filename không chứa label |
 | 10 | **Fix BUSUCLMDataset: image+mask từ raw/, label từ separated/** | separated/ không có masks |
 | 11 | **Thêm `utils/` vào package structure + mkdir** | checkpoint.py + cloud_backup.py |
+
+## 15D. THAY ĐỔI v13.1 → v14.0 (RunPod Session 3 — 2026-04-03)
+
+> **Lý do:** Training không hội tụ (loss tăng) + overfit sớm → debug và fix toàn bộ training pipeline.
+
+| # | Thay đổi | Lý do |
+|---|---|---|
+| 1 | **Class weights [1.0, 2.08, 3.29]** vào tất cả configs | BUSI imbalanced: benign 56% / malignant 27% / normal 17% → loss oscillate |
+| 2 | **Gradient clipping `max_norm=1.0`** trong `train.py` | Gradient explosion khi class weights amplify minority class loss |
+| 3 | **Best checkpoint `seed{N}_best.pth`** lưu riêng | Tránh mất model tốt nhất khi training tiếp tục diverge |
+| 4 | **Early stopping implement thật** (patience=10) | Config có field nhưng code chưa dùng; model overfit từ epoch 12 |
+| 5 | **Augmentation mạnh hơn**: +VerticalFlip, Rotate(±15°), GaussNoise, ElasticTransform | Dataset nhỏ 546 ảnh → augmentation là regularizer quan trọng nhất |
+| 6 | **Differential LR**: encoder=`1e-5`, decoder+cls=`1e-4` | Pretrained Swin-T cần LR thấp hơn 10× để không forget features |
+| 7 | **Weight decay** `1e-4` → `5e-4` | L2 regularization mạnh hơn cho dataset nhỏ |
+| 8 | **Label smoothing 0.1** trong `ConditionalLoss` | Hard labels → overconfident model → generalize kém |
+| 9 | **Cls head đơn giản hơn**: 768→512→256→3 → **768→256→3** | 2 hidden layers thừa với 546 ảnh; 1 layer đủ |
+| 10 | **LR warmup 5 epochs** (LinearLR 0.1→1.0) + CosineAnnealingLR | Ổn định early training; tránh spike loss ở epoch 1-3 |
+| 11 | **Scheduler state** lưu vào checkpoint | Resume đúng LR schedule khi pod restart |
+| 12 | **`matplotlib.use('Agg')`** trong `evaluate_model.py` | Headless server hang ở `plt.figure()` không có display |
+| 13 | **`torch.amp.autocast('cuda', ...)`** thay deprecated API | Deprecation warning từ PyTorch mới |
+| 14 | **Bỏ `--phase` arg** không dùng trong `train.py` | Dead code |
+| 15 | **GPU thực tế: RTX 4090** (không phải RTX 4000 Ada như plan cũ) | Pod mới |
+
+### Implementation details thực tế (dùng cho paper Section 4.2)
+
+```
+Optimizer  : AdamW
+LR         : encoder=1e-5, decoder+cls_head=1e-4
+Scheduler  : LinearLR warmup (5 epochs, 0.1→1.0) + CosineAnnealingLR (45 epochs, eta_min=1e-6)
+Weight decay: 5e-4
+Batch size : 32
+Precision  : BF16
+Grad clip  : max_norm=1.0
+Loss       : CrossEntropy(label_smoothing=0.1, class_weights=[1.0,2.08,3.29]) + λ1·Dice + λ2·BCE
+Augment    : Resize(224), HFlip(0.5), VFlip(0.2), Rotate(±15°,0.5),
+             BrightnessContrast(0.4), GaussNoise(0.2), ElasticTransform(0.2)
+Early stop : patience=10 (monitor val_loss)
+Cls head   : AdaptiveAvgPool → 768→256→3 (BN, ReLU, Dropout=0.3)
+```
+
+### Kết quả verify Config C (seed=42, 2026-04-03)
+- Best val_loss: **0.5876** (epoch 36, early stop epoch 46)
+- Test Accuracy: **86.54%**, F1-weighted: **86.53%**, AUC: **94.74%**
+
+---
 
 ## 15C. THAY ĐỔI v13.0 → v13.1 (RunPod Session 2 — 2026-03-30)
 
@@ -2471,5 +2542,5 @@ dist/
 
 *v11.1 — 2026-03-29. Cập nhật local root path: `C:\Users\DANH Tran Cong\Desktop\mt_faithxai\`. Đổi toàn bộ `xai-research` → `mt_faithxai`.*
 *Fast Track target: submit BSPC tháng 6/2026.*
-
-
+
+

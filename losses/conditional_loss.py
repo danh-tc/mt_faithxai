@@ -23,7 +23,7 @@ class ConditionalLoss(nn.Module):
         self.lambda1 = lambda1
         self.lambda2 = lambda2
         weights = torch.tensor(class_weights) if class_weights else None
-        self.cls_criterion = nn.CrossEntropyLoss(weight=weights)
+        self.cls_criterion = nn.CrossEntropyLoss(weight=weights, label_smoothing=0.1)
 
     def forward(self, logits, seg_map, labels, masks):
         """

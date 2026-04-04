@@ -20,8 +20,6 @@ def parse_args():
     p.add_argument('--seed',         type=int, default=42)
     p.add_argument('--resume',       type=str, default=None)
     p.add_argument('--epochs',       type=int, default=None)
-    p.add_argument('--phase',        type=str, default='train',
-                   choices=['train', 'eval_xai', 'eval_cross'])
     p.add_argument('--save_dir',     type=str, default=None)
     p.add_argument('--fast_dev_run', action='store_true',
                    help='Test pipeline voi fake data tren CPU (~30 giay)')
@@ -94,28 +92,48 @@ def main():
     ).to(device)
 
     loss_fn = ConditionalLoss(
-        lambda1 = cfg['loss']['lambda1'],
-        lambda2 = cfg['loss']['lambda2'],
+        lambda1       = cfg['loss']['lambda1'],
+        lambda2       = cfg['loss']['lambda2'],
+        class_weights = cfg['loss'].get('class_weights', None),
     ).to(device)
 
+    # Differential LR: encoder (pretrained) dùng LR thấp hơn 10×
+    encoder_params = list(model.encoder.parameters())
+    other_params   = [p for p in model.parameters()
+                      if not any(p is ep for ep in encoder_params)]
+    base_lr  = cfg['training']['lr']
+    wd       = cfg['training']['weight_decay']
     optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr           = cfg['training']['lr'],
-        weight_decay = cfg['training']['weight_decay'],
+        [
+            {'params': encoder_params, 'lr': base_lr * 0.1, 'weight_decay': wd},
+            {'params': other_params,   'lr': base_lr,       'weight_decay': wd},
+        ],
     )
 
     scheduler = None
     if not args.fast_dev_run and cfg['training'].get('scheduler') == 'cosine':
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        warmup_epochs = cfg['training'].get('warmup_epochs', 5)
+        total_epochs  = cfg['training']['epochs']
+        warmup_sched  = torch.optim.lr_scheduler.LinearLR(
+            optimizer, start_factor=0.1, end_factor=1.0, total_iters=warmup_epochs
+        )
+        cosine_sched  = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer,
-            T_max   = cfg['training'].get('t_max', cfg['training']['epochs']),
+            T_max   = max(total_epochs - warmup_epochs, 1),
             eta_min = cfg['training'].get('eta_min', 1e-6),
+        )
+        scheduler = torch.optim.lr_scheduler.SequentialLR(
+            optimizer,
+            schedulers=[warmup_sched, cosine_sched],
+            milestones=[warmup_epochs],
         )
 
     # ── Resume ──────────────────────────────────────────────────
-    start_epoch = 0
-    save_dir = args.save_dir or cfg['checkpoint']['save_dir']
+    start_epoch   = 0
+    best_val_loss = float('inf')
+    save_dir  = args.save_dir or cfg['checkpoint']['save_dir']
     ckpt_path = os.path.join(save_dir, f"seed{args.seed}_last.pth")
+    best_path = os.path.join(save_dir, f"seed{args.seed}_best.pth")
 
     resume_path = args.resume or (
         ckpt_path if (not args.fast_dev_run and os.path.exists(ckpt_path)) else None
@@ -125,11 +143,16 @@ def main():
         model.load_state_dict(ckpt.get('model_state_dict', ckpt), strict=False)
         if 'optimizer_state_dict' in ckpt:
             optimizer.load_state_dict(ckpt['optimizer_state_dict'])
-        start_epoch = ckpt.get('epoch', 0)
+        if scheduler and 'scheduler_state_dict' in ckpt:
+            scheduler.load_state_dict(ckpt['scheduler_state_dict'])
+        start_epoch   = ckpt.get('epoch', 0)
+        best_val_loss = ckpt.get('best_val_loss', float('inf'))
         print(f"[{_ts()}] Resumed from epoch {start_epoch}: {resume_path}")
     # ────────────────────────────────────────────────────────────
 
     total_epochs = cfg['training']['epochs']
+    patience     = cfg['training'].get('early_stopping_patience', 0)
+    no_improve   = 0
 
     # Skip nếu đã train đủ
     if start_epoch >= total_epochs:
@@ -155,7 +178,7 @@ def main():
             optimizer.zero_grad()
 
             if cfg['training'].get('precision') == 'bf16' and device.type == 'cuda':
-                with torch.cuda.amp.autocast(dtype=torch.bfloat16):
+                with torch.amp.autocast('cuda', dtype=torch.bfloat16):
                     logits, seg_map = model(images)
                     loss = loss_fn(logits, seg_map, labels, masks)
             else:
@@ -163,6 +186,7 @@ def main():
                 loss = loss_fn(logits, seg_map, labels, masks)
 
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
             train_loss_sum += loss.item()
             pbar.set_postfix(loss=f"{loss.item():.4f}")
@@ -170,6 +194,8 @@ def main():
         train_loss = train_loss_sum / n_batches
 
         val_loss = 0.0
+        val_correct = 0
+        val_total = 0
         if not args.fast_dev_run:
             model.eval()
             with torch.no_grad():
@@ -178,26 +204,44 @@ def main():
                     images, masks, labels = [b.to(device) for b in batch]
                     logits, seg_map = model(images)
                     val_loss += loss_fn(logits, seg_map, labels, masks).item()
+                    preds = logits.argmax(dim=1)
+                    val_correct += (preds == labels).sum().item()
+                    val_total += labels.size(0)
             val_loss /= len(val_loader)
+        val_acc = val_correct / val_total if val_total > 0 else 0.0
 
         if scheduler is not None:
             scheduler.step()
 
         # Per-epoch checkpoint
         if not args.fast_dev_run:
-            torch.save({
+            state = {
                 'epoch':                epoch + 1,
                 'model_state_dict':     model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
+                'scheduler_state_dict': scheduler.state_dict() if scheduler else None,
                 'val_loss':             val_loss,
+                'best_val_loss':        best_val_loss,
                 'config':               cfg,
                 'seed':                 args.seed,
-            }, ckpt_path)
+            }
+            torch.save(state, ckpt_path)
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                no_improve    = 0
+                torch.save(state, best_path)
+                print(f"[{_ts()}] Best checkpoint saved (val_loss={val_loss:.4f})")
+            else:
+                no_improve += 1
 
         if args.fast_dev_run:
             print(f"[{_ts()}] Epoch {epoch+1}/{total_epochs} — train_loss: {train_loss:.4f}")
         else:
-            print(f"[{_ts()}] Epoch {epoch+1}/{total_epochs} — train_loss: {train_loss:.4f}  val_loss: {val_loss:.4f}")
+            print(f"[{_ts()}] Epoch {epoch+1}/{total_epochs} — train_loss: {train_loss:.4f}  val_loss: {val_loss:.4f}  val_acc: {val_acc:.4f}")
+
+        if patience > 0 and no_improve >= patience and not args.fast_dev_run:
+            print(f"[{_ts()}] Early stopping — no improvement for {patience} epochs.")
+            break
 
     if args.fast_dev_run:
         print("\nfast_dev_run PASSED -- pipeline hoat dong dung")

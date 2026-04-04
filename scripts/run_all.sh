@@ -5,14 +5,18 @@ set -euo pipefail
 MODE="dev"
 PHASE="all"   # all | train_eval | xai
 EXP_NAME="${EXP_NAME:-}"
+CONFIGS_OVERRIDE=""  # e.g. "config_a config_b config_c_0.5_0.5"
+SEEDS_OVERRIDE=""    # e.g. "42"
 
 i=1
 while [[ $i -le $# ]]; do
   case "${!i}" in
-    --mode)   j=$((i+1)); MODE="${!j}";  i=$((i+2)) ;;
-    --phase)  j=$((i+1)); PHASE="${!j}"; i=$((i+2)) ;;
-    --exp)    j=$((i+1)); EXP_NAME="${!j}"; i=$((i+2)) ;;
-    *)        i=$((i+1)) ;;
+    --mode)    j=$((i+1)); MODE="${!j}";             i=$((i+2)) ;;
+    --phase)   j=$((i+1)); PHASE="${!j}";            i=$((i+2)) ;;
+    --exp)     j=$((i+1)); EXP_NAME="${!j}";         i=$((i+2)) ;;
+    --configs) j=$((i+1)); CONFIGS_OVERRIDE="${!j}"; i=$((i+2)) ;;
+    --seeds)   j=$((i+1)); SEEDS_OVERRIDE="${!j}";   i=$((i+2)) ;;
+    *)         i=$((i+1)) ;;
   esac
 done
 
@@ -34,21 +38,26 @@ cd "${PROJECT_ROOT}"
 
 export HF_HUB_ENABLE_HF_TRANSFER=0
 PYTHON_BIN="${PYTHON_BIN:-/workspace/.venv/bin/python}"
-SAVE_ROOT="${SAVE_ROOT:-${PROJECT_ROOT}/checkpoints}"
+export PYTHONUNBUFFERED=1
+SAVE_ROOT="${SAVE_ROOT:-/workspace/checkpoints}"
 RESULTS_DIR="${PROJECT_ROOT}/results/${EXP_NAME}"
 mkdir -p "${SAVE_ROOT}" "${RESULTS_DIR}"
 
 CLS_CSV="${RESULTS_DIR}/classification_metrics.csv"
 XAI_CSV="${RESULTS_DIR}/xai_metrics.csv"
 
-CONFIGS=(
-  "config_a"
-  "config_b"
-  "config_c_0.3_0.3"
-  "config_c_0.5_0.5"
-  "config_c_0.7_0.3"
-  "config_c_0.3_0.7"
-)
+if [[ -n "${CONFIGS_OVERRIDE}" ]]; then
+  read -ra CONFIGS <<< "${CONFIGS_OVERRIDE}"
+else
+  CONFIGS=(
+    "config_a"
+    "config_b"
+    "config_c_0.3_0.3"
+    "config_c_0.5_0.5"
+    "config_c_0.7_0.3"
+    "config_c_0.3_0.7"
+  )
+fi
 N_CONFIGS=${#CONFIGS[@]}
 
 if [[ "${MODE}" == "dev" ]]; then
@@ -58,11 +67,16 @@ if [[ "${MODE}" == "dev" ]]; then
   INSDEL_STEPS=20
   BG_SIZE=4
 else
-  SEEDS=(42 123 456)
+  SEEDS=(42 304 1008)
   EPOCHS=""
   MAX_SAMPLES=0
   INSDEL_STEPS=50
   BG_SIZE=8
+fi
+
+# Override seeds if specified
+if [[ -n "${SEEDS_OVERRIDE}" ]]; then
+  read -ra SEEDS <<< "${SEEDS_OVERRIDE}"
 fi
 
 echo "════════════════════════════════════════════════════════"
@@ -90,19 +104,34 @@ for cfg in "${CONFIGS[@]}"; do
 
     ckpt_path="${save_dir}/seed${seed}_last.pth"
 
-    # ── Resume check: skip nếu đã train đủ epochs ──────────────
+    # ── Resume check ────────────────────────────────────────────
+    # Skip nếu: (1) đã train đủ max_epochs, HOẶC
+    #           (2) best.pth tồn tại = early stopping fired (training complete)
     should_train=true
-    if [[ -f "${ckpt_path}" && -n "${EPOCHS}" ]]; then
+    best_path="${save_dir}/seed${seed}_best.pth"
+    if [[ -f "${ckpt_path}" ]]; then
       saved_epoch=$(
         "${PYTHON_BIN}" -c \
           "import torch; c=torch.load('${ckpt_path}',map_location='cpu'); print(c.get('epoch',0))" \
           2>/dev/null || echo 0
       )
-      if [[ "${saved_epoch}" -ge "${EPOCHS}" ]]; then
-        echo " → SKIP train: checkpoint exists (epoch ${saved_epoch}/${EPOCHS})"
+      if [[ -n "${EPOCHS}" ]]; then
+        max_epochs="${EPOCHS}"
+      else
+        max_epochs=$(
+          "${PYTHON_BIN}" -c \
+            "import yaml; print(yaml.safe_load(open('${config_path}'))['training']['epochs'])" \
+            2>/dev/null || echo 0
+        )
+      fi
+      if [[ "${saved_epoch}" -ge "${max_epochs}" ]]; then
+        echo " → SKIP train: completed max epochs (${saved_epoch}/${max_epochs})"
+        should_train=false
+      elif [[ -f "${best_path}" && -z "${EPOCHS}" ]]; then
+        echo " → SKIP train: early stopped at epoch ${saved_epoch} (best.pth exists)"
         should_train=false
       else
-        echo " → RESUME train from epoch ${saved_epoch}/${EPOCHS}"
+        echo " → RESUME train from epoch ${saved_epoch}/${max_epochs}"
       fi
     fi
 
@@ -145,7 +174,7 @@ for cfg in "${CONFIGS[@]}"; do
         --seed "${seed}" \
         --dataset busi \
         --split test \
-        --methods "ours,gradcam,gradcam++,shap,attn_rollout" \
+        --methods "ours,gradcam,gradcam++,ig,attn_rollout" \
         --max_samples "${MAX_SAMPLES}" \
         --insdel_steps "${INSDEL_STEPS}" \
         --background_size "${BG_SIZE}" \

@@ -20,11 +20,11 @@ from xai.gradcam_methods import (
     compute_gradcam_plus,
 )
 from xai.insertion_deletion_auc import compute_insertion_deletion_auc
+from xai.integrated_gradients import compute_integrated_gradients
 from xai.metrics import compute_dice, compute_epg, compute_iou, compute_pointing_game
-from xai.shap_gradient import compute_shap_gradient
 
 
-ALL_METHODS = ["ours", "gradcam", "gradcam++", "shap", "attn_rollout"]
+ALL_METHODS = ["ours", "gradcam", "gradcam++", "ig", "attn_rollout"]
 
 
 def parse_args():
@@ -51,6 +51,8 @@ def parse_args():
         default="ours,gradcam,gradcam++,shap,attn_rollout",
         help="Comma-separated subset of: ours,gradcam,gradcam++,shap,attn_rollout",
     )
+    parser.add_argument("--skip_insdel", action="store_true",
+        help="Skip Insertion-Deletion AUC (fast mode — only PG, EPG, Dice, IoU)")
     parser.add_argument("--output_csv", type=str, default="results/xai_metrics.csv")
     return parser.parse_args()
 
@@ -78,8 +80,10 @@ def build_dataset(cfg: Dict, args):
             seed=SPLIT_SEED,
         )
     if args.dataset == "busbra":
-        return BUSBRADataset(root=cfg["data"]["busbra_root"])
-    return BUSUCLMDataset(root=cfg["data"]["busuclm_root"], mode=args.busuclm_mode)
+        return BUSBRADataset(root=cfg["data"]["busbra_root"],
+                             image_size=cfg["data"].get("image_size", 224))
+    return BUSUCLMDataset(root=cfg["data"]["busuclm_root"], mode=args.busuclm_mode,
+                          image_size=cfg["data"].get("image_size", 224))
 
 
 def load_model(cfg: Dict, checkpoint: str, device: torch.device) -> MTFaithXAI:
@@ -160,14 +164,18 @@ def main():
         for m in methods
     }
 
-    for images, masks, _ in loader:
+    n_total = len(dataset)
+    for sample_idx, (images, masks, _) in enumerate(loader):
+        print(f"  [{sample_idx+1}/{n_total}] processing...", flush=True)
         image = images[0]
         gt_mask = masks[0].float().cpu()
         image_device = image.to(device)
 
         with torch.no_grad():
             logits, seg_map = model(image_device.unsqueeze(0))
-            pred_cls = int(logits.argmax(dim=1).item())
+            # BUS-BRA: mask normal head trước argmax (Plan decision #3 Option A)
+            eval_logits = logits[:, :2] if args.dataset == "busbra" else logits
+            pred_cls = int(eval_logits.argmax(dim=1).item())
             ours_map = seg_map.squeeze().detach().cpu()
 
         for method in methods:
@@ -185,12 +193,11 @@ def main():
                 heatmap_t = torch.from_numpy(
                     compute_attention_rollout(model, image, device=device.type)
                 )
-            else:
+            else:  # ig
                 heatmap_t = torch.from_numpy(
-                    compute_shap_gradient(
+                    compute_integrated_gradients(
                         model=model,
                         image=image,
-                        background=background,
                         target_class=pred_cls,
                         device=device.type,
                     )
@@ -200,14 +207,17 @@ def main():
 
             pg = compute_pointing_game(heatmap_t, gt_mask)
             epg = compute_epg(heatmap_t, gt_mask)
-            ins_auc, del_auc = compute_insertion_deletion_auc(
-                model=model,
-                image=image,
-                heatmap=heatmap_t.to(device),
-                n_steps=args.insdel_steps,
-                device=device.type,
-            )
-            ins_del = float(ins_auc - del_auc)
+            if args.skip_insdel:
+                ins_del = float("nan")
+            else:
+                ins_auc, del_auc = compute_insertion_deletion_auc(
+                    model=model,
+                    image=image,
+                    heatmap=heatmap_t.to(device),
+                    n_steps=args.insdel_steps,
+                    device=device.type,
+                )
+                ins_del = float(ins_auc - del_auc)
 
             metric_buf[method]["pg"].append(float(pg))
             metric_buf[method]["epg"].append(float(epg))
@@ -221,6 +231,10 @@ def main():
                 metric_buf[method]["dice"].append(np.nan)
                 metric_buf[method]["iou"].append(np.nan)
 
+    def _mean(vals):
+        arr = [v for v in vals if not (isinstance(v, float) and np.isnan(v))]
+        return float(np.mean(arr)) if arr else float("nan")
+
     rows = []
     for method in methods:
         rows.append(
@@ -232,11 +246,11 @@ def main():
                 "busuclm_mode": args.busuclm_mode if args.dataset == "busuclm" else "",
                 "method": method,
                 "num_samples": int(len(metric_buf[method]["pg"])),
-                "dice": float(np.nanmean(metric_buf[method]["dice"])),
-                "iou": float(np.nanmean(metric_buf[method]["iou"])),
-                "pg": float(np.nanmean(metric_buf[method]["pg"])),
-                "epg": float(np.nanmean(metric_buf[method]["epg"])),
-                "ins_del_auc": float(np.nanmean(metric_buf[method]["ins_del_auc"])),
+                "dice": _mean(metric_buf[method]["dice"]),
+                "iou": _mean(metric_buf[method]["iou"]),
+                "pg": _mean(metric_buf[method]["pg"]),
+                "epg": _mean(metric_buf[method]["epg"]),
+                "ins_del_auc": _mean(metric_buf[method]["ins_del_auc"]),
                 "checkpoint": args.checkpoint or "",
             }
         )

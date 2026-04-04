@@ -12,15 +12,17 @@ training:
   batch_size: 32
   precision: "bf16"
   lr: 1.0e-4
-  weight_decay: 1.0e-4
+  weight_decay: 5.0e-4
   scheduler: "cosine"
   t_max: 50
   eta_min: 1.0e-6
   early_stopping_patience: 10
+  warmup_epochs: 5
 
 loss:
   lambda1: 0.0
   lambda2: 0.0              # no seg loss — decoder tồn tại nhưng không được train
+  class_weights: [1.0, 2.08, 3.29]   # benign / malignant / normal
 
 data:
   image_size: 224
@@ -33,7 +35,7 @@ data:
 checkpoint:
   save_dir: "/workspace/checkpoints/config_b"
   max_keep: 3
-  backup_to_wandb: true
+  backup_to_wandb: false
 
 wandb:
   project: "mt_faithxai"
